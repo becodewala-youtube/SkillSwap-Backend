@@ -1,0 +1,124 @@
+import nodemailer from 'nodemailer';
+
+// Create transporter
+const createTransporter = () => {
+  return nodemailer.createTransporter({
+    service: process.env.EMAIL_SERVICE || 'gmail',
+    auth: {
+      user: process.env.EMAIL_USER,
+      pass: process.env.EMAIL_PASS
+    }
+  });
+};
+
+// Send verification email
+export const sendVerificationEmail = async (email, name, token) => {
+  const transporter = createTransporter();
+  
+  const verificationUrl = `${process.env.FRONTEND_URL}/verify-email/${token}`;
+  
+  const mailOptions = {
+    from: process.env.EMAIL_USER,
+    to: email,
+    subject: 'Verify your SkillSwap account',
+    html: `
+      <div style="max-width: 600px; margin: 0 auto; font-family: Arial, sans-serif;">
+        <h2 style="color: #3B82F6;">Welcome to SkillSwap!</h2>
+        <p>Hi ${name},</p>
+        <p>Thank you for signing up for SkillSwap. Please click the button below to verify your email address:</p>
+        <div style="text-align: center; margin: 30px 0;">
+          <a href="${verificationUrl}" 
+             style="background-color: #3B82F6; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">
+            Verify Email Address
+          </a>
+        </div>
+        <p>Or copy and paste this link in your browser:</p>
+        <p style="word-break: break-all; color: #6B7280;">${verificationUrl}</p>
+        <p>This link will expire in 24 hours.</p>
+        <p>If you didn't create an account, you can safely ignore this email.</p>
+        <hr style="margin: 30px 0; border: none; border-top: 1px solid #E5E7EB;">
+        <p style="color: #6B7280; font-size: 14px;">
+          Best regards,<br>
+          The SkillSwap Team
+        </p>
+      </div>
+    `
+  };
+
+  await transporter.sendMail(mailOptions);
+};
+
+// Send password reset email
+export const sendPasswordResetEmail = async (email, name, token) => {
+  const transporter = createTransporter();
+  
+  const resetUrl = `${process.env.FRONTEND_URL}/reset-password/${token}`;
+  
+  const mailOptions = {
+    from: process.env.EMAIL_USER,
+    to: email,
+    subject: 'Reset your SkillSwap password',
+    html: `
+      <div style="max-width: 600px; margin: 0 auto; font-family: Arial, sans-serif;">
+        <h2 style="color: #3B82F6;">Password Reset Request</h2>
+        <p>Hi ${name},</p>
+        <p>You requested to reset your password for your SkillSwap account. Click the button below to reset it:</p>
+        <div style="text-align: center; margin: 30px 0;">
+          <a href="${resetUrl}" 
+             style="background-color: #EF4444; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">
+            Reset Password
+          </a>
+        </div>
+        <p>Or copy and paste this link in your browser:</p>
+        <p style="word-break: break-all; color: #6B7280;">${resetUrl}</p>
+        <p>This link will expire in 1 hour.</p>
+        <p>If you didn't request a password reset, you can safely ignore this email.</p>
+        <hr style="margin: 30px 0; border: none; border-top: 1px solid #E5E7EB;">
+        <p style="color: #6B7280; font-size: 14px;">
+          Best regards,<br>
+          The SkillSwap Team
+        </p>
+      </div>
+    `
+  };
+
+  await transporter.sendMail(mailOptions);
+};
+
+// Send welcome email
+export const sendWelcomeEmail = async (email, name) => {
+  const transporter = createTransporter();
+  
+  const mailOptions = {
+    from: process.env.EMAIL_USER,
+    to: email,
+    subject: 'Welcome to SkillSwap!',
+    html: `
+      <div style="max-width: 600px; margin: 0 auto; font-family: Arial, sans-serif;">
+        <h2 style="color: #3B82F6;">Welcome to SkillSwap, ${name}!</h2>
+        <p>Your email has been verified successfully. You can now start using SkillSwap to:</p>
+        <ul style="line-height: 1.8;">
+          <li>🎯 Share your skills with the community</li>
+          <li>🔍 Discover new skills to learn</li>
+          <li>🤝 Connect with other learners and teachers</li>
+          <li>💬 Chat with your exchange partners</li>
+          <li>⭐ Build your reputation through reviews</li>
+        </ul>
+        <div style="text-align: center; margin: 30px 0;">
+          <a href="${process.env.FRONTEND_URL}/dashboard" 
+             style="background-color: #10B981; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">
+            Get Started
+          </a>
+        </div>
+        <p>Happy skill swapping!</p>
+        <hr style="margin: 30px 0; border: none; border-top: 1px solid #E5E7EB;">
+        <p style="color: #6B7280; font-size: 14px;">
+          Best regards,<br>
+          The SkillSwap Team
+        </p>
+      </div>
+    `
+  };
+
+  await transporter.sendMail(mailOptions);
+};
