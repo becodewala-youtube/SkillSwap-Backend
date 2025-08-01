@@ -64,9 +64,9 @@ router.get('/search', validateSearch, validatePagination, async (req, res) => {
     const query = { isActive: true };
 
     // Text search
-    if (q) {
-      query.$text = { $search: q };
-    }
+  if (q) {
+  query.title = { $regex: q, $options: 'i' }; // partial and case-insensitive match
+}
 
     // Category filter
     if (category) {
@@ -88,7 +88,8 @@ router.get('/search', validateSearch, validatePagination, async (req, res) => {
     let sort = {};
     switch (sortBy) {
       case 'relevance':
-        sort = q ? { score: { $meta: 'textScore' } } : { createdAt: -1 };
+       sort = { createdAt: -1 };
+
         break;
       case 'rating':
         sort = { 'rating.average': -1, 'rating.count': -1 };
