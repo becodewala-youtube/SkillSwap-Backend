@@ -1,11 +1,15 @@
 import nodemailer from 'nodemailer';
 import dotenv from 'dotenv';
+import { console } from 'inspector';
 dotenv.config();
 
-console.log('Email service:', process.env.EMAIL_SERVICE,);
+console.log("hellop"+process.env.EMAIL_USER);
+
 // Create transporter
 const createTransporter = () => {
+  console.log("hellop"+process.env.EMAIL_USER);
   return nodemailer.createTransport({
+    
     service: process.env.EMAIL_SERVICE || 'gmail',
     auth: {
       user: process.env.EMAIL_USER,

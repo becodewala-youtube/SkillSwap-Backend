@@ -1,10 +1,11 @@
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
+import passport from 'passport';
 import User from '../models/User.js';
 import { authenticate, validateRefreshToken } from '../middleware/auth.js';
 import { validateRegister, validateLogin } from '../middleware/validation.js';
-import { sendVerificationEmail, sendPasswordResetEmail } from '../utils/email.js';
+import { sendVerificationEmail, sendPasswordResetEmail, sendWelcomeEmail } from '../utils/email.js';
 
 const router = express.Router();
 
@@ -13,13 +14,13 @@ const generateTokens = (userId) => {
   const accessToken = jwt.sign(
     { userId, type: 'access' },
     process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRE }
+    { expiresIn: process.env.JWT_EXPIRE || '15m' }
   );
   
   const refreshToken = jwt.sign(
     { userId, type: 'refresh' },
     process.env.JWT_REFRESH_SECRET,
-    { expiresIn: process.env.JWT_REFRESH_EXPIRE }
+    { expiresIn: process.env.JWT_REFRESH_EXPIRE || '7d' }
   );
   
   return { accessToken, refreshToken };
@@ -54,7 +55,6 @@ router.post('/register', validateRegister, async (req, res) => {
       await sendVerificationEmail(user.email, user.name, verificationToken);
     } catch (emailError) {
       console.error('Error sending verification email:', emailError);
-      // Continue with registration even if email fails
     }
 
     res.status(201).json({
@@ -109,6 +109,48 @@ router.post('/login', validateLogin, async (req, res) => {
   }
 });
 
+// Google OAuth routes
+router.get('/google', passport.authenticate('google', {
+  scope: ['profile', 'email']
+}));
+
+router.get('/google/callback', 
+  passport.authenticate('google', { session: false }),
+  async (req, res) => {
+    try {
+      const user = req.user;
+      
+      // Generate tokens
+      const { accessToken, refreshToken } = generateTokens(user._id);
+      
+      // Save refresh token
+      user.refreshToken = refreshToken;
+      user.lastLogin = new Date();
+      await user.save();
+
+      // Send welcome email for new Google users
+      if (!user.isVerified) {
+        user.isVerified = true;
+        await user.save();
+        
+        try {
+          await sendWelcomeEmail(user.email, user.name);
+        } catch (emailError) {
+          console.error('Error sending welcome email:', emailError);
+        }
+      }
+
+      // Redirect to frontend with tokens
+      const redirectUrl = `${process.env.FRONTEND_URL || 'http://localhost:5173'}/login?token=${accessToken}&refresh=${refreshToken}`;
+      res.redirect(redirectUrl);
+    } catch (error) {
+      console.error('Google OAuth callback error:', error);
+      const errorUrl = `${process.env.FRONTEND_URL || 'http://localhost:5173'}/login?error=oauth_failed`;
+      res.redirect(errorUrl);
+    }
+  }
+);
+
 // Refresh token
 router.post('/refresh', validateRefreshToken, async (req, res) => {
   try {
@@ -155,6 +197,13 @@ router.get('/verify/:token', async (req, res) => {
     user.isVerified = true;
     user.verificationToken = undefined;
     await user.save();
+
+    // Send welcome email
+    try {
+      await sendWelcomeEmail(user.email, user.name);
+    } catch (emailError) {
+      console.error('Error sending welcome email:', emailError);
+    }
 
     res.json({ message: 'Email verified successfully' });
   } catch (error) {

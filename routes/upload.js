@@ -10,14 +10,25 @@ const router = express.Router();
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024, // 5MB limit
+    fileSize: 10 * 1024 * 1024, // 10MB limit
   },
   fileFilter: (req, file, cb) => {
-    // Allow only images
-    if (file.mimetype.startsWith('image/')) {
+    // Allow images and common file types
+    const allowedTypes = [
+      'image/jpeg',
+      'image/png',
+      'image/gif',
+      'image/webp',
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'text/plain'
+    ];
+    
+    if (allowedTypes.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error('Only image files are allowed'), false);
+      cb(new Error('File type not allowed'), false);
     }
   }
 });
@@ -59,6 +70,41 @@ router.post('/avatar', authenticate, upload.single('avatar'), async (req, res) =
   } catch (error) {
     console.error('Upload avatar error:', error);
     res.status(500).json({ message: 'Error uploading avatar' });
+  }
+});
+
+// Upload chat file/image
+router.post('/chat-file', authenticate, upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ message: 'No file uploaded' });
+    }
+
+    // Convert buffer to base64 data URL
+    const base64 = req.file.buffer.toString('base64');
+    const dataURI = `data:${req.file.mimetype};base64,${base64}`;
+
+    // Determine folder based on file type
+    const folder = req.file.mimetype.startsWith('image/') 
+      ? 'skillswap/chat/images' 
+      : 'skillswap/chat/files';
+
+    // Upload to Cloudinary
+    const result = await uploadToCloudinary(dataURI, folder);
+
+    res.json({
+      message: 'File uploaded successfully',
+      file: {
+        url: result.url,
+        public_id: result.public_id,
+        name: req.file.originalname,
+        size: req.file.size,
+        type: req.file.mimetype
+      }
+    });
+  } catch (error) {
+    console.error('Upload chat file error:', error);
+    res.status(500).json({ message: 'Error uploading file' });
   }
 });
 

@@ -5,6 +5,8 @@ import rateLimit from 'express-rate-limit';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import dotenv from 'dotenv';
+import './config/passport.js'; // ⬅️ Adjust the path to wherever your strategy is defined
+
 
 
 
@@ -70,6 +72,9 @@ app.get('/api/health', (req, res) => {
 
 // Socket.io connection handling
 io.use(authenticateSocket);
+
+// Store active calls
+const activeCalls = new Map();
 
 io.on('connection', (socket) => {
   console.log(`User ${socket.userId} connected`);
