@@ -5,11 +5,7 @@ import rateLimit from 'express-rate-limit';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import dotenv from 'dotenv';
-import './config/passport.js'; // ⬅️ Adjust the path to wherever your strategy is defined
-
-
-
-
+import passport from './config/passport.js';
 
 import connectDB from './config/database.js';
 import authRoutes from './routes/auth.js';
@@ -36,6 +32,9 @@ const io = new Server(server, {
 // Connect to MongoDB
 connectDB();
 
+// Initialize Passport
+app.use(passport.initialize());
+
 // Security middleware
 app.use(helmet());
 app.use(cors({
@@ -46,7 +45,7 @@ app.use(cors({
 // Rate limiting
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 200, // limit each IP to 100 requests per windowMs
+  max: 200,
   message: 'Too many requests from this IP, please try again later.'
 });
 app.use('/api/', limiter);
@@ -73,11 +72,15 @@ app.get('/api/health', (req, res) => {
 // Socket.io connection handling
 io.use(authenticateSocket);
 
-// Store active calls
+// Store active calls and user sockets
 const activeCalls = new Map();
+const userSockets = new Map();
 
 io.on('connection', (socket) => {
   console.log(`User ${socket.userId} connected`);
+  
+  // Store user socket mapping
+  userSockets.set(socket.userId, socket.id);
   
   // Join user to their personal room
   socket.join(`user_${socket.userId}`);
@@ -88,10 +91,16 @@ io.on('connection', (socket) => {
     console.log(`User ${socket.userId} joined chat ${requestId}`);
   });
   
+  // Handle leaving chat rooms
+  socket.on('leave_chat', (requestId) => {
+    socket.leave(`chat_${requestId}`);
+    console.log(`User ${socket.userId} left chat ${requestId}`);
+  });
+  
   // Handle sending messages
   socket.on('send_message', async (data) => {
     try {
-      const { requestId, receiverId, content } = data;
+      const { requestId, receiverId, content, messageType = 'text', attachment } = data;
       
       // Save message to database
       const Message = (await import('./models/Message.js')).default;
@@ -100,6 +109,8 @@ io.on('connection', (socket) => {
         receiverId,
         requestId,
         content,
+        messageType,
+        attachment,
         timestamp: new Date()
       });
       
@@ -135,9 +146,131 @@ io.on('connection', (socket) => {
       userId: socket.userId
     });
   });
+
+  // WebRTC Signaling for Video/Audio Calls
+  socket.on('call_user', (data) => {
+    const { targetUserId, callType, requestId } = data;
+    const targetSocketId = userSockets.get(targetUserId);
+    
+    if (targetSocketId) {
+      const callId = `${socket.userId}_${targetUserId}_${Date.now()}`;
+      activeCalls.set(callId, {
+        caller: socket.userId,
+        callee: targetUserId,
+        callType,
+        requestId,
+        status: 'ringing'
+      });
+      
+      io.to(targetSocketId).emit('incoming_call', {
+        callId,
+        callerId: socket.userId,
+        callerName: socket.user.name,
+        callerAvatar: socket.user.avatar,
+        callType,
+        requestId
+      });
+    } else {
+      socket.emit('call_failed', { message: 'User is not online' });
+    }
+  });
+
+  socket.on('answer_call', (data) => {
+    const { callId, accepted } = data;
+    const call = activeCalls.get(callId);
+    
+    if (call) {
+      const callerSocketId = userSockets.get(call.caller);
+      
+      if (accepted) {
+        call.status = 'connected';
+        activeCalls.set(callId, call);
+        
+        if (callerSocketId) {
+          io.to(callerSocketId).emit('call_answered', { callId, accepted: true });
+        }
+      } else {
+        activeCalls.delete(callId);
+        if (callerSocketId) {
+          io.to(callerSocketId).emit('call_answered', { callId, accepted: false });
+        }
+      }
+    }
+  });
+
+  socket.on('end_call', (data) => {
+    const { callId } = data;
+    const call = activeCalls.get(callId);
+    
+    if (call) {
+      const otherUserId = call.caller === socket.userId ? call.callee : call.caller;
+      const otherSocketId = userSockets.get(otherUserId);
+      
+      if (otherSocketId) {
+        io.to(otherSocketId).emit('call_ended', { callId });
+      }
+      
+      activeCalls.delete(callId);
+    }
+  });
+
+  // WebRTC signaling
+  socket.on('webrtc_offer', (data) => {
+    const { targetUserId, offer, callId } = data;
+    const targetSocketId = userSockets.get(targetUserId);
+    
+    if (targetSocketId) {
+      io.to(targetSocketId).emit('webrtc_offer', {
+        offer,
+        callId,
+        senderId: socket.userId
+      });
+    }
+  });
+
+  socket.on('webrtc_answer', (data) => {
+    const { targetUserId, answer, callId } = data;
+    const targetSocketId = userSockets.get(targetUserId);
+    
+    if (targetSocketId) {
+      io.to(targetSocketId).emit('webrtc_answer', {
+        answer,
+        callId,
+        senderId: socket.userId
+      });
+    }
+  });
+
+  socket.on('webrtc_ice_candidate', (data) => {
+    const { targetUserId, candidate, callId } = data;
+    const targetSocketId = userSockets.get(targetUserId);
+    
+    if (targetSocketId) {
+      io.to(targetSocketId).emit('webrtc_ice_candidate', {
+        candidate,
+        callId,
+        senderId: socket.userId
+      });
+    }
+  });
   
   socket.on('disconnect', () => {
     console.log(`User ${socket.userId} disconnected`);
+    userSockets.delete(socket.userId);
+    
+    // End any active calls
+    for (const [callId, call] of activeCalls.entries()) {
+      if (call.caller === socket.userId || call.callee === socket.userId) {
+        const otherUserId = call.caller === socket.userId ? call.callee : call.caller;
+        const otherSocketId = userSockets.get(otherUserId);
+        
+        if (otherSocketId) {
+          io.to(otherSocketId).emit('call_ended', { callId });
+        }
+        
+        activeCalls.delete(callId);
+      }
+    }
   });
 });
 
