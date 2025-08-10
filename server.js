@@ -214,45 +214,46 @@ io.on('connection', (socket) => {
     }
   });
 
-  // WebRTC signaling
-  socket.on('webrtc_offer', (data) => {
-    const { targetUserId, offer, callId } = data;
-    const targetSocketId = userSockets.get(targetUserId);
-    
-    if (targetSocketId) {
-      io.to(targetSocketId).emit('webrtc_offer', {
-        offer,
-        callId,
-        senderId: socket.userId
-      });
-    }
-  });
+// WebRTC signaling
+socket.on('webrtc_offer', (data) => {
+  const { targetUserId, offer, callId } = data;
+  const targetSocketId = userSockets.get(targetUserId);
+  
+  if (targetSocketId) {
+    io.to(targetSocketId).emit('webrtc_offer', {
+      offer,
+      callId,
+      senderId: socket.userId
+    });
+  }
+});
 
-  socket.on('webrtc_answer', (data) => {
-    const { targetUserId, answer, callId } = data;
-    const targetSocketId = userSockets.get(targetUserId);
-    
-    if (targetSocketId) {
-      io.to(targetSocketId).emit('webrtc_answer', {
-        answer,
-        callId,
-        senderId: socket.userId
-      });
-    }
-  });
+socket.on('webrtc_answer', (data) => {
+  const { targetUserId, answer, callId } = data;
+  const targetSocketId = userSockets.get(targetUserId);
+  
+  if (targetSocketId) {
+    io.to(targetSocketId).emit('webrtc_answer', {
+      answer,
+      callId,
+      senderId: socket.userId
+    });
+  }
+});
 
-  socket.on('webrtc_ice_candidate', (data) => {
-    const { targetUserId, candidate, callId } = data;
-    const targetSocketId = userSockets.get(targetUserId);
-    
-    if (targetSocketId) {
-      io.to(targetSocketId).emit('webrtc_ice_candidate', {
-        candidate,
-        callId,
-        senderId: socket.userId
-      });
-    }
-  });
+socket.on('webrtc_ice_candidate', (data) => {
+  const { targetUserId, candidate, callId } = data;
+  const targetSocketId = userSockets.get(targetUserId);
+  
+  if (targetSocketId) {
+    io.to(targetSocketId).emit('webrtc_ice_candidate', {
+      candidate,
+      callId,
+      senderId: socket.userId
+    });
+  }
+});
+
   
   socket.on('disconnect', () => {
     console.log(`User ${socket.userId} disconnected`);
