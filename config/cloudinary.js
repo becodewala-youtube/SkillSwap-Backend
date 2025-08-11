@@ -10,14 +10,24 @@ cloudinary.config({
 
 export const uploadToCloudinary = async (file, folder = 'skillswap') => {
   try {
-    const result = await cloudinary.uploader.upload(file, {
+    // Detect file type from base64 string or pass it as a param
+    const isImage = file.startsWith('data:image/');
+
+    const options = {
       folder,
-      resource_type: 'auto',
-      transformation: [
+      resource_type: isImage ? 'image' : 'raw',
+      type: 'upload'
+    };
+
+    // Only transform images
+    if (isImage) {
+      options.transformation = [
         { width: 500, height: 500, crop: 'limit', quality: 'auto' }
-      ]
-    });
-    
+      ];
+    }
+
+    const result = await cloudinary.uploader.upload(file, options);
+
     return {
       url: result.secure_url,
       public_id: result.public_id
@@ -26,6 +36,8 @@ export const uploadToCloudinary = async (file, folder = 'skillswap') => {
     throw new Error('Error uploading to Cloudinary: ' + error.message);
   }
 };
+
+
 
 export const deleteFromCloudinary = async (public_id) => {
   try {
