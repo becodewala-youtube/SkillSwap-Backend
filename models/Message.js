@@ -30,7 +30,8 @@ const messageSchema = new mongoose.Schema({
     url: String,
     name: String,
     size: Number,
-    type: String
+    type: mongoose.Schema.Types.Mixed, // Change from String to Mixed
+    default: null
   },
   isRead: {
     type: Boolean,

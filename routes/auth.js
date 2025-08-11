@@ -121,25 +121,29 @@ router.get('/google', passport.authenticate('google', {
 }));
 
 // Step 2: Google redirects back to our app
-router.get(
-  '/google/callback',
-  passport.authenticate('google', { session: false, failureRedirect: `${frontendURL}/login?error=oauth_failed` }),
+// In backend/routes/auth.js, update the Google callback route:
+router.get('/google/callback', 
+  passport.authenticate('google', { 
+    session: false, 
+    failureRedirect: `${process.env.FRONTEND_URL || 'http://localhost:5173'}/login?error=oauth_failed` 
+  }),
   async (req, res) => {
     try {
       const user = req.user;
-
+      
       // Generate tokens
       const { accessToken, refreshToken } = generateTokens(user._id);
-
-      // Save refresh token & update login info
+      
+      // Save refresh token
       user.refreshToken = refreshToken;
       user.lastLogin = new Date();
       await user.save();
 
-      // If the Google account is new, mark verified & send welcome email
+      // Send welcome email for new Google users
       if (!user.isVerified) {
         user.isVerified = true;
         await user.save();
+        
         try {
           await sendWelcomeEmail(user.email, user.name);
         } catch (emailError) {
@@ -147,16 +151,21 @@ router.get(
         }
       }
 
-      // Redirect to frontend with tokens as query params
-      const redirectUrl = `${frontendURL}/login?token=${accessToken}&refresh=${refreshToken}`;
+      // Use environment-specific frontend URL
+      const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+      const redirectUrl = `${frontendUrl}/login?token=${accessToken}&refresh=${refreshToken}`;
+      
+      console.log('Redirecting to:', redirectUrl);
       res.redirect(redirectUrl);
-
     } catch (error) {
       console.error('Google OAuth callback error:', error);
-      res.redirect(`${frontendURL}/login?error=oauth_failed`);
+      const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+      const errorUrl = `${frontendUrl}/login?error=oauth_failed`;
+      res.redirect(errorUrl);
     }
   }
 );
+
 
 
 // Refresh token
