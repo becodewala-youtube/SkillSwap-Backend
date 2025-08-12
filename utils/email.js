@@ -3,7 +3,7 @@ import dotenv from 'dotenv';
 import { console } from 'inspector';
 dotenv.config();
 
-console.log("hellop"+process.env.EMAIL_USER);
+
 
 // Create transporter
 const createTransporter = () => {

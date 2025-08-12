@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 
+// In backend/middleware/auth.js, add email verification check:
 export const authenticate = async (req, res, next) => {
   try {
     const token = req.header('Authorization')?.replace('Bearer ', '');
@@ -14,6 +15,14 @@ export const authenticate = async (req, res, next) => {
     
     if (!user || !user.isActive) {
       return res.status(401).json({ message: 'Invalid token or user not found.' });
+    }
+
+    // Check email verification
+    if (!user.isVerified) {
+      return res.status(403).json({ 
+        message: 'Please verify your email address to access this feature.',
+        requiresVerification: true 
+      });
     }
 
     req.user = user;

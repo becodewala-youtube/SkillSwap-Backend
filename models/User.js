@@ -117,6 +117,18 @@ userSchema.methods.updateRating = function(newRating) {
   this.rating.average = (currentTotal + newRating) / this.rating.count;
 };
 
+userSchema.methods.getSecureAvatar = function() {
+  if (!this.avatar) return '';
+  
+  // If it's a Google avatar, proxy it through our server or use a different approach
+  if (this.avatar.includes('googleusercontent.com')) {
+    // Return the original URL - the frontend will handle CORS
+    return this.avatar;
+  }
+  
+  return this.avatar;
+};
+
 // Get public profile method
 userSchema.methods.getPublicProfile = function() {
   const user = this.toObject();
