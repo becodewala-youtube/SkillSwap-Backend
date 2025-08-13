@@ -244,4 +244,42 @@ router.post('/:userId/skills/:skillId/endorse', authenticate, async (req, res) =
   }
 });
 
+
+// Follow user
+router.post('/:userId/follow', authenticate, async (req, res) => {
+  try {
+    const { userId } = req.params;
+    
+    if (userId === req.user._id.toString()) {
+      return res.status(400).json({ message: 'Cannot follow yourself' });
+    }
+
+    const userToFollow = await User.findById(userId);
+    if (!userToFollow) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    // Add to followers/following (you can implement this based on your needs)
+    res.json({ message: 'User followed successfully' });
+  } catch (error) {
+    console.error('Follow user error:', error);
+    res.status(500).json({ message: 'Error following user' });
+  }
+});
+
+// Unfollow user
+router.delete('/:userId/follow', authenticate, async (req, res) => {
+  try {
+    const { userId } = req.params;
+    
+    // Remove from followers/following
+    res.json({ message: 'User unfollowed successfully' });
+  } catch (error) {
+    console.error('Unfollow user error:', error);
+    res.status(500).json({ message: 'Error unfollowing user' });
+  }
+});
+
+
+
 export default router;

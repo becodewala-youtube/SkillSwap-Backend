@@ -148,71 +148,82 @@ io.on('connection', (socket) => {
   });
 
   // WebRTC Signaling for Video/Audio Calls
-  socket.on('call_user', (data) => {
-    const { targetUserId, callType, requestId } = data;
-    const targetSocketId = userSockets.get(targetUserId);
+ // In backend/server.js, update the call_user handler:
+socket.on('call_user', (data) => {
+  const { targetUserId, callType, requestId, callId } = data;
+  const targetSocketId = userSockets.get(targetUserId);
+  
+  if (targetSocketId) {
+    const finalCallId = callId || `${socket.userId}_${targetUserId}_${Date.now()}`;
+    activeCalls.set(finalCallId, {
+      caller: socket.userId,
+      callee: targetUserId,
+      callType,
+      requestId,
+      status: 'ringing'
+    });
     
-    if (targetSocketId) {
-      const callId = `${socket.userId}_${targetUserId}_${Date.now()}`;
-      activeCalls.set(callId, {
-        caller: socket.userId,
-        callee: targetUserId,
-        callType,
-        requestId,
-        status: 'ringing'
-      });
-      
-      io.to(targetSocketId).emit('incoming_call', {
-        callId,
-        callerId: socket.userId,
-        callerName: socket.user.name,
-        callerAvatar: socket.user.avatar,
-        callType,
-        requestId
-      });
-    } else {
-      socket.emit('call_failed', { message: 'User is not online' });
-    }
-  });
+    io.to(targetSocketId).emit('incoming_call', {
+      callId: finalCallId,
+      callerId: socket.userId,
+      callerName: socket.user.name,
+      callerAvatar: socket.user.avatar,
+      callType,
+      requestId
+    });
+  } else {
+    socket.emit('call_failed', { message: 'User is not online' });
+  }
+});
 
-  socket.on('answer_call', (data) => {
-    const { callId, accepted } = data;
-    const call = activeCalls.get(callId);
+
+socket.on('answer_call', (data) => {
+  const { callId, accepted } = data;
+  const call = activeCalls.get(callId);
+  
+  if (call) {
+    const callerSocketId = userSockets.get(call.caller);
     
-    if (call) {
-      const callerSocketId = userSockets.get(call.caller);
+    if (accepted) {
+      call.status = 'connected';
+      activeCalls.set(callId, call);
       
-      if (accepted) {
-        call.status = 'connected';
-        activeCalls.set(callId, call);
-        
-        if (callerSocketId) {
-          io.to(callerSocketId).emit('call_answered', { callId, accepted: true });
-        }
-      } else {
-        activeCalls.delete(callId);
-        if (callerSocketId) {
-          io.to(callerSocketId).emit('call_answered', { callId, accepted: false });
-        }
+      if (callerSocketId) {
+        io.to(callerSocketId).emit('call_answered', { callId, accepted: true });
+      }
+    } else {
+      activeCalls.delete(callId);
+      if (callerSocketId) {
+        io.to(callerSocketId).emit('call_answered', { callId, accepted: false });
       }
     }
-  });
+  }
+});
+
 
   socket.on('end_call', (data) => {
-    const { callId } = data;
-    const call = activeCalls.get(callId);
+  const { callId } = data;
+  const call = activeCalls.get(callId);
+  
+  if (call) {
+    const otherUserId = call.caller === socket.userId ? call.callee : call.caller;
+    const otherSocketId = userSockets.get(otherUserId);
     
-    if (call) {
-      const otherUserId = call.caller === socket.userId ? call.callee : call.caller;
-      const otherSocketId = userSockets.get(otherUserId);
-      
-      if (otherSocketId) {
-        io.to(otherSocketId).emit('call_ended', { callId });
-      }
-      
-      activeCalls.delete(callId);
+    // Notify the other user
+    if (otherSocketId) {
+      io.to(otherSocketId).emit('call_ended', { callId });
     }
-  });
+    
+    // Also notify the caller (in case they ended the call)
+    const callerSocketId = userSockets.get(call.caller);
+    if (callerSocketId && callerSocketId !== socket.id) {
+      io.to(callerSocketId).emit('call_ended', { callId });
+    }
+    
+    activeCalls.delete(callId);
+  }
+});
+
 
 // WebRTC signaling
 socket.on('webrtc_offer', (data) => {
