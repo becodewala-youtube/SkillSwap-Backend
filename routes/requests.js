@@ -2,6 +2,7 @@ import express from 'express';
 import SkillExchangeRequest from '../models/SkillExchangeRequest.js';
 import Skill from '../models/Skill.js';
 import Notification from '../models/Notification.js';
+import Block from '../models/Block.js';
 import { authenticate } from '../middleware/auth.js';
 import {
   validateAcceptRequest,
@@ -12,6 +13,7 @@ import {
   validateSkillRequest,
 } from '../middleware/validation.js';
 import { getIO } from '../socket/io.js';
+import { logger } from '../utils/logger.js';
 
 const router = express.Router();
 
@@ -36,6 +38,10 @@ router.post('/', authenticate, validateSkillRequest, async (req, res) => {
     const receiverId = receiverSkill.userId._id;
     if (receiverId.toString() === req.user._id.toString()) {
       return res.status(400).json({ message: 'Cannot send request to yourself' });
+    }
+
+    if (await Block.isBlockedEitherWay(req.user._id, receiverId)) {
+      return res.status(403).json({ message: 'Cannot send a request to this user' });
     }
 
     const pairKey = SkillExchangeRequest.buildPairKey(
@@ -314,7 +320,7 @@ router.put('/:requestId/reject', authenticate, validateObjectId('requestId'), va
   }
 });
 
-// Complete request (atomic transition prevents double exchangeCount increment)
+// Complete request (mutual confirmation before incrementing exchangeCount & unlocking reviews)
 router.put('/:requestId/complete', authenticate, validateObjectId('requestId'), async (req, res) => {
   try {
     const { requestId } = req.params;
@@ -324,55 +330,96 @@ router.put('/:requestId/complete', authenticate, validateObjectId('requestId'), 
       return res.status(404).json({ message: 'Request not found' });
     }
 
-    const isAuthorized =
-      existing.senderId.toString() === req.user._id.toString() ||
-      existing.receiverId.toString() === req.user._id.toString();
-
-    if (!isAuthorized) {
+    const userIdStr = req.user._id.toString();
+    const isSender = existing.senderId.toString() === userIdStr;
+    const isReceiver = existing.receiverId.toString() === userIdStr;
+    if (!isSender && !isReceiver) {
       return res.status(403).json({ message: 'Not authorized to complete this request' });
     }
 
-    const request = await SkillExchangeRequest.findOneAndUpdate(
+    if (existing.status !== 'accepted') {
+      return res.status(409).json({ message: 'Request must be accepted and not already completed' });
+    }
+
+    const selfField = isSender ? 'senderConfirmedCompleted' : 'receiverConfirmedCompleted';
+    const otherField = isSender ? 'receiverConfirmedCompleted' : 'senderConfirmedCompleted';
+    const otherUserId = isSender ? existing.receiverId : existing.senderId;
+
+    if (existing[selfField] && !existing[otherField]) {
+      return res.json({
+        message: 'Completion already recorded. Waiting for the other party to confirm.',
+        awaitingConfirmation: true,
+        request: existing,
+      });
+    }
+
+    // Step 1: mark caller's confirmation atomically
+    await SkillExchangeRequest.updateOne(
+      { _id: requestId, status: 'accepted' },
+      { $set: { [selfField]: true } }
+    );
+
+    // Step 2: finalize atomically only if BOTH sides have now confirmed
+    const finalized = await SkillExchangeRequest.findOneAndUpdate(
       {
         _id: requestId,
         status: 'accepted',
-        $or: [{ senderId: req.user._id }, { receiverId: req.user._id }],
+        [selfField]: true,
+        [otherField]: true,
       },
       { $set: { status: 'completed', completedAt: new Date() } },
       { returnDocument: 'after' }
     );
 
-    if (!request) {
-      return res.status(409).json({ message: 'Request must be accepted and not already completed' });
+    if (!finalized) {
+      const updated = await SkillExchangeRequest.findById(requestId);
+      const notification = await Notification.create({
+        userId: otherUserId,
+        type: 'request_completed',
+        title: 'Completion Confirmation Requested',
+        message: `${req.user.name} marked your skill exchange as completed. Please confirm to finish.`,
+        data: { requestId: updated._id, userId: req.user._id },
+      });
+
+      getIO()?.to(`user_${otherUserId}`).emit('notification', {
+        type: 'request_completed',
+        notification,
+        request: updated,
+      });
+
+      return res.json({
+        message: 'Completion recorded. Waiting for the other party to confirm.',
+        awaitingConfirmation: true,
+        request: updated,
+      });
     }
 
     await Promise.all([
-      Skill.findByIdAndUpdate(request.senderSkillId, { $inc: { exchangeCount: 1 } }),
-      Skill.findByIdAndUpdate(request.receiverSkillId, { $inc: { exchangeCount: 1 } }),
+      Skill.findByIdAndUpdate(finalized.senderSkillId, { $inc: { exchangeCount: 1 } }),
+      Skill.findByIdAndUpdate(finalized.receiverSkillId, { $inc: { exchangeCount: 1 } }),
     ]);
-
-    const otherUserId =
-      request.senderId.toString() === req.user._id.toString()
-        ? request.receiverId
-        : request.senderId;
 
     const notification = await Notification.create({
       userId: otherUserId,
       type: 'request_completed',
       title: 'Exchange Completed',
-      message: `${req.user.name} marked your skill exchange as completed`,
-      data: { requestId: request._id, userId: req.user._id },
+      message: `Your skill exchange with ${req.user.name} is now mutually completed!`,
+      data: { requestId: finalized._id, userId: req.user._id },
     });
 
     getIO()?.to(`user_${otherUserId}`).emit('notification', {
       type: 'request_completed',
       notification,
-      request,
+      request: finalized,
     });
 
-    res.json({ message: 'Request completed successfully', request });
+    res.json({
+      message: 'Request completed successfully',
+      awaitingConfirmation: false,
+      request: finalized,
+    });
   } catch (error) {
-    console.error('Complete request error:', error);
+    logger.error({ err: error }, 'Complete request error');
     res.status(500).json({ message: 'Error completing request' });
   }
 });

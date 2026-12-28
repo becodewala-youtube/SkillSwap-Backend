@@ -457,7 +457,12 @@ const handleVerifyEmail = async (req, res) => {
 };
 
 router.post('/verify/:token', authLimiter, handleVerifyEmail);
-router.get('/verify/:token', authLimiter, handleVerifyEmail);
+router.get('/verify/:token', (req, res) => {
+  res.set('Allow', 'POST');
+  return res.status(405).json({
+    message: 'Use POST /api/auth/verify/:token to verify your email address.',
+  });
+});
 
 // Forgot password
 router.post('/forgot-password', emailLimiter, validateForgotPassword, async (req, res) => {

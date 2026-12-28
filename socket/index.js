@@ -1,12 +1,15 @@
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { Server } from 'socket.io';
 import Message from '../models/Message.js';
 import Notification from '../models/Notification.js';
 import SkillExchangeRequest from '../models/SkillExchangeRequest.js';
+import Block from '../models/Block.js';
+import CallLog from '../models/CallLog.js';
 import { authenticateSocket } from '../middleware/auth.js';
 import { createSocketRateLimiter } from '../middleware/rateLimiters.js';
 import { ACTIVE_EXCHANGE_STATUSES, MESSAGE_TYPES } from '../constants/index.js';
+import { logger } from '../utils/logger.js';
 import { setIO } from './io.js';
 
 const RING_TIMEOUT_MS = 60_000;
@@ -40,6 +43,21 @@ export const authorizeExchangeParticipant = async (
   return { ok: true, request, otherUserId };
 };
 
+const finalizeCallLog = async (callId, call, finalStatus) => {
+  try {
+    const endedAt = new Date();
+    const durationSeconds = call.connectedAt
+      ? Math.max(0, Math.round((endedAt.getTime() - call.connectedAt) / 1000))
+      : 0;
+    await CallLog.updateOne(
+      { callId },
+      { $set: { status: finalStatus, endedAt, durationSeconds } }
+    );
+  } catch (err) {
+    logger.warn({ err, callId }, 'Failed to finalize CallLog');
+  }
+};
+
 export const initSocket = (httpServer, allowedOrigins) => {
   const io = new Server(httpServer, {
     cors: {
@@ -52,7 +70,7 @@ export const initSocket = (httpServer, allowedOrigins) => {
 
   // Track multi-tab sockets per user: Map<userId, Set<socketId>>
   const userSockets = new Map();
-  // Track active calls with server-generated UUIDs and creation timestamps
+  // Track active calls with server-generated UUIDs and timestamps
   const activeCalls = new Map();
   const socketLimiter = createSocketRateLimiter({ maxEvents: 40, windowMs: 10_000 });
 
@@ -65,12 +83,12 @@ export const initSocket = (httpServer, allowedOrigins) => {
     return Boolean(sockets && sockets.size > 0);
   };
 
-  // Sweep stale unanswered calls to prevent unbounded memory growth
   const sweepInterval = setInterval(() => {
     const now = Date.now();
     for (const [callId, call] of activeCalls.entries()) {
       if (call.status === 'ringing' && now - call.createdAt > RING_TIMEOUT_MS) {
         activeCalls.delete(callId);
+        void finalizeCallLog(callId, call, 'missed');
         emitToUser(call.caller, 'call_ended', { callId, reason: 'timeout' });
         emitToUser(call.callee, 'call_ended', { callId, reason: 'timeout' });
       }
@@ -140,8 +158,11 @@ export const initSocket = (httpServer, allowedOrigins) => {
           return;
         }
 
-        // Derive receiverId server-side from the authorized exchange request
         const receiverId = auth.otherUserId;
+        if (await Block.isBlockedEitherWay(userId, receiverId)) {
+          socket.emit('error', { message: 'Messaging is unavailable with this user' });
+          return;
+        }
 
         const sanitizedAttachment =
           attachment && typeof attachment === 'object'
@@ -153,6 +174,8 @@ export const initSocket = (httpServer, allowedOrigins) => {
               }
             : null;
 
+        const receiverOnline = hasOnlineSockets(receiverId);
+        const now = new Date();
         const newMessage = new Message({
           senderId: userId,
           receiverId,
@@ -160,7 +183,9 @@ export const initSocket = (httpServer, allowedOrigins) => {
           content: content.trim(),
           messageType,
           attachment: sanitizedAttachment,
-          timestamp: new Date(),
+          isDelivered: receiverOnline,
+          deliveredAt: receiverOnline ? now : undefined,
+          timestamp: now,
         });
 
         await newMessage.save();
@@ -168,13 +193,12 @@ export const initSocket = (httpServer, allowedOrigins) => {
 
         io.to(`chat_${requestId}`).emit('new_message', newMessage);
 
-        // Also deliver to receiver's personal room if they are not joined to chat_<requestId>
         const notification = await Notification.create({
           userId: receiverId,
           type: 'message',
           title: 'New Message',
           message: `New message from ${socket.user.name}`,
-          data: { requestId: auth.request._id, senderId: socket.user._id, messageId: newMessage._id },
+          data: { requestId: auth.request._id, userId: socket.user._id, messageId: newMessage._id },
         });
 
         emitToUser(receiverId, 'notification', {
@@ -183,7 +207,8 @@ export const initSocket = (httpServer, allowedOrigins) => {
           message: `New message from ${socket.user.name}`,
           data: { requestId, senderId: userId, messageId: newMessage._id },
         });
-      } catch {
+      } catch (err) {
+        logger.error({ err, userId }, 'Socket send_message error');
         socket.emit('error', { message: 'Failed to send message' });
       }
     });
@@ -240,20 +265,34 @@ export const initSocket = (httpServer, allowedOrigins) => {
           return;
         }
 
-        // Enforce that callee is the counterparty of the authorized exchange
         const calleeId = auth.otherUserId;
         if (targetUserId && targetUserId !== calleeId) {
           socket.emit('call_failed', { message: 'Not authorized to call this user for this exchange' });
           return;
         }
 
+        if (await Block.isBlockedEitherWay(userId, calleeId)) {
+          socket.emit('call_failed', { message: 'Calling is unavailable with this user' });
+          return;
+        }
+
+        const callId = crypto.randomUUID();
+
         if (!hasOnlineSockets(calleeId)) {
+          await CallLog.create({
+            callId,
+            requestId: auth.request._id,
+            callerId: userId,
+            calleeId,
+            callType,
+            status: 'missed',
+            endedAt: new Date(),
+          }).catch((err) => logger.warn({ err }, 'Failed to persist missed CallLog'));
+
           socket.emit('call_failed', { message: 'User is not online' });
           return;
         }
 
-        // Always generate callId server-side to prevent overwriting active calls
-        const callId = crypto.randomUUID();
         activeCalls.set(callId, {
           caller: userId,
           callee: calleeId,
@@ -261,7 +300,17 @@ export const initSocket = (httpServer, allowedOrigins) => {
           requestId,
           status: 'ringing',
           createdAt: Date.now(),
+          connectedAt: null,
         });
+
+        await CallLog.create({
+          callId,
+          requestId: auth.request._id,
+          callerId: userId,
+          calleeId,
+          callType,
+          status: 'ringing',
+        }).catch((err) => logger.warn({ err }, 'Failed to create CallLog'));
 
         socket.emit('call_initiated', { callId, requestId, callType });
         emitToUser(calleeId, 'incoming_call', {
@@ -272,7 +321,8 @@ export const initSocket = (httpServer, allowedOrigins) => {
           callType,
           requestId,
         });
-      } catch {
+      } catch (err) {
+        logger.error({ err, userId }, 'Socket call_user error');
         socket.emit('call_failed', { message: 'Failed to initiate call' });
       }
     });
@@ -287,10 +337,16 @@ export const initSocket = (httpServer, allowedOrigins) => {
 
       if (accepted === true) {
         call.status = 'connected';
+        call.connectedAt = Date.now();
         activeCalls.set(callId, call);
+        CallLog.updateOne(
+          { callId },
+          { $set: { status: 'connected', connectedAt: new Date(call.connectedAt) } }
+        ).catch((err) => logger.warn({ err, callId }, 'Failed to update CallLog connected'));
         emitToUser(call.caller, 'call_answered', { callId, accepted: true });
       } else {
         activeCalls.delete(callId);
+        void finalizeCallLog(callId, call, 'rejected');
         emitToUser(call.caller, 'call_answered', { callId, accepted: false });
       }
     });
@@ -303,6 +359,7 @@ export const initSocket = (httpServer, allowedOrigins) => {
       if (call.caller !== userId && call.callee !== userId) return;
 
       activeCalls.delete(callId);
+      void finalizeCallLog(callId, call, call.status === 'connected' ? 'ended' : 'missed');
       const otherUserId = call.caller === userId ? call.callee : call.caller;
       emitToUser(otherUserId, 'call_ended', { callId });
       emitToUser(call.caller, 'call_ended', { callId });
@@ -339,6 +396,7 @@ export const initSocket = (httpServer, allowedOrigins) => {
               const otherUserId = call.caller === userId ? call.callee : call.caller;
               emitToUser(otherUserId, 'call_ended', { callId });
               activeCalls.delete(callId);
+              void finalizeCallLog(callId, call, call.status === 'connected' ? 'ended' : 'missed');
             }
           }
         }

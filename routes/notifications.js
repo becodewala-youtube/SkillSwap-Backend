@@ -154,13 +154,6 @@ router.get('/:notificationId', authenticate, validateObjectId('notificationId'),
       return res.status(404).json({ message: 'Notification not found' });
     }
 
-    // Mark as read when viewed
-    if (!notification.isRead) {
-      notification.isRead = true;
-      notification.readAt = new Date();
-      await notification.save();
-    }
-
     res.json({ notification });
   } catch (error) {
     console.error('Get notification error:', error);
