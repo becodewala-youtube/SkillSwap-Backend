@@ -7,6 +7,7 @@ import {
   getSignedAssetUrl,
 } from '../config/cloudinary.js';
 import { authenticate } from '../middleware/auth.js';
+import { uploadLimiter } from '../middleware/rateLimiters.js';
 import User from '../models/User.js';
 import Upload from '../models/Upload.js';
 import SkillExchangeRequest from '../models/SkillExchangeRequest.js';
@@ -18,6 +19,8 @@ import {
 import { hasValidFileSignature } from '../utils/fileValidation.js';
 
 const router = express.Router();
+
+router.use(['/avatar', '/chat-file', '/images'], uploadLimiter);
 
 const createUploader = ({ allowedTypes, maxFileSize }) =>
   multer({

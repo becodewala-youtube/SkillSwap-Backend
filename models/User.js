@@ -91,6 +91,10 @@ const userSchema = new mongoose.Schema({
     type: String,
     select: false,
   },
+  verificationTokenExpires: {
+    type: Date,
+    select: false,
+  },
   resetPasswordToken: {
     type: String,
     select: false,
@@ -115,6 +119,8 @@ const userSchema = new mongoose.Schema({
 userSchema.index({ skills: 1 });
 userSchema.index({ 'rating.average': -1 });
 userSchema.index({ location: 1 });
+userSchema.index({ verificationToken: 1 }, { sparse: true });
+userSchema.index({ resetPasswordToken: 1 }, { sparse: true });
 
 // Mongoose 9 async pre-save hook (no next callback)
 userSchema.pre('save', async function () {

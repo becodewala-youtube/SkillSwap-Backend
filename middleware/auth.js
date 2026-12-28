@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import RefreshToken from '../models/RefreshToken.js';
+import { hashToken } from '../utils/tokens.js';
 
 const extractBearerToken = (authHeader) => {
   if (!authHeader || typeof authHeader !== 'string') return null;
@@ -124,12 +126,32 @@ export const validateRefreshToken = async (req, res, next) => {
       return res.status(401).json({ message: 'Invalid refresh token.' });
     }
 
-    const user = await User.findById(decoded.userId).select('+refreshToken');
-    if (!user || !user.isActive || !user.isVerified || user.refreshToken !== refreshToken) {
+    const tokenHash = hashToken(refreshToken);
+    const stored = await RefreshToken.findOne({ tokenHash });
+    if (!stored) {
+      return res.status(401).json({ message: 'Invalid refresh token.' });
+    }
+
+    // Reuse detection: if an already-revoked token is presented, revoke the entire family
+    if (stored.revokedAt) {
+      await RefreshToken.updateMany(
+        { familyId: stored.familyId, revokedAt: null },
+        { $set: { revokedAt: new Date() } }
+      );
+      return res.status(401).json({ message: 'Refresh token revoked. Please log in again.' });
+    }
+
+    if (stored.expiresAt <= new Date()) {
+      return res.status(401).json({ message: 'Refresh token expired.' });
+    }
+
+    const user = await User.findById(decoded.userId);
+    if (!user || !user.isActive || !user.isVerified) {
       return res.status(401).json({ message: 'Invalid refresh token.' });
     }
 
     req.user = user;
+    req.refreshTokenDoc = stored;
     next();
   } catch {
     return res.status(401).json({ message: 'Invalid refresh token.' });

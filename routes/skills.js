@@ -2,7 +2,14 @@ import express from 'express';
 import Skill from '../models/Skill.js';
 import User from '../models/User.js';
 import { authenticate } from '../middleware/auth.js';
-import { validateSkill, validatePagination, validateSearch } from '../middleware/validation.js';
+import {
+  validateCategoryParam,
+  validateObjectId,
+  validatePagination,
+  validateSearch,
+  validateSkill,
+} from '../middleware/validation.js';
+import { escapeRegex } from '../utils/sanitize.js';
 
 const router = express.Router();
 
@@ -66,10 +73,10 @@ router.get('/search', validateSearch, validatePagination, async (req, res) => {
 
     const query = { isActive: true };
 
-    // Text search
-  if (q) {
-  query.title = { $regex: q, $options: 'i' }; // partial and case-insensitive match
-}
+    // Text search (escaped against regex injection / ReDoS)
+    if (q) {
+      query.title = { $regex: escapeRegex(q), $options: 'i' };
+    }
 
     // Category filter
     if (category) {
@@ -84,7 +91,7 @@ router.get('/search', validateSearch, validatePagination, async (req, res) => {
     // Location filter (search in user's location)
     let userLocationFilter = {};
     if (location) {
-      userLocationFilter.location = { $regex: location, $options: 'i' };
+      userLocationFilter.location = { $regex: escapeRegex(location), $options: 'i' };
     }
 
     // Sorting
@@ -172,7 +179,7 @@ router.get('/search', validateSearch, validatePagination, async (req, res) => {
 });
 
 // Get skill by ID
-router.get('/:skillId', async (req, res) => {
+router.get('/:skillId', validateObjectId('skillId'), async (req, res) => {
   try {
     const { skillId } = req.params;
 
@@ -192,7 +199,7 @@ router.get('/:skillId', async (req, res) => {
 });
 
 // Update skill
-router.put('/:skillId', authenticate, validateSkill, async (req, res) => {
+router.put('/:skillId', authenticate, validateObjectId('skillId'), validateSkill, async (req, res) => {
   try {
     const { skillId } = req.params;
 
@@ -229,7 +236,7 @@ router.put('/:skillId', authenticate, validateSkill, async (req, res) => {
 });
 
 // Delete skill
-router.delete('/:skillId', authenticate, async (req, res) => {
+router.delete('/:skillId', authenticate, validateObjectId('skillId'), async (req, res) => {
   try {
     const { skillId } = req.params;
 
@@ -259,10 +266,11 @@ router.delete('/:skillId', authenticate, async (req, res) => {
 });
 
 // Get skills by category
-router.get('/category/:category', validatePagination, async (req, res) => {
+router.get('/category/:category', validateCategoryParam, validatePagination, async (req, res) => {
   try {
     const { category } = req.params;
-    const { page = 1, limit = 12 } = req.query;
+    const page = req.query.page || 1;
+    const limit = req.query.limit || 12;
 
     const query = { category, isActive: true };
     const skip = (page - 1) * limit;
@@ -272,15 +280,15 @@ router.get('/category/:category', validatePagination, async (req, res) => {
         .populate('userId', 'name avatar location rating')
         .sort({ 'rating.average': -1, exchangeCount: -1 })
         .skip(skip)
-        .limit(parseInt(limit)),
+        .limit(limit),
       Skill.countDocuments(query)
     ]);
 
     res.json({
       skills,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages: Math.ceil(total / limit)
       }
@@ -292,14 +300,14 @@ router.get('/category/:category', validatePagination, async (req, res) => {
 });
 
 // Get popular skills
-router.get('/popular/trending', async (req, res) => {
+router.get('/popular/trending', validatePagination, async (req, res) => {
   try {
-    const { limit = 10 } = req.query;
+    const limit = req.query.limit || 10;
 
     const skills = await Skill.find({ isActive: true })
       .populate('userId', 'name avatar rating')
       .sort({ exchangeCount: -1, 'rating.average': -1 })
-      .limit(parseInt(limit));
+      .limit(limit);
 
     res.json({ skills });
   } catch (error) {

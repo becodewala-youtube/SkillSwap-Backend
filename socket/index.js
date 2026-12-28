@@ -5,6 +5,7 @@ import Message from '../models/Message.js';
 import Notification from '../models/Notification.js';
 import SkillExchangeRequest from '../models/SkillExchangeRequest.js';
 import { authenticateSocket } from '../middleware/auth.js';
+import { createSocketRateLimiter } from '../middleware/rateLimiters.js';
 import { ACTIVE_EXCHANGE_STATUSES, MESSAGE_TYPES } from '../constants/index.js';
 import { setIO } from './io.js';
 
@@ -53,6 +54,7 @@ export const initSocket = (httpServer, allowedOrigins) => {
   const userSockets = new Map();
   // Track active calls with server-generated UUIDs and creation timestamps
   const activeCalls = new Map();
+  const socketLimiter = createSocketRateLimiter({ maxEvents: 40, windowMs: 10_000 });
 
   const emitToUser = (userId, event, payload) => {
     io.to(`user_${userId}`).emit(event, payload);
@@ -88,6 +90,10 @@ export const initSocket = (httpServer, allowedOrigins) => {
     socket.join(`user_${userId}`);
 
     socket.on('join_chat', async (requestId) => {
+      if (!socketLimiter.allow(socket.id)) {
+        socket.emit('error', { message: 'Rate limit exceeded' });
+        return;
+      }
       try {
         const auth = await authorizeExchangeParticipant(requestId, userId);
         if (!auth.ok) {
@@ -108,6 +114,10 @@ export const initSocket = (httpServer, allowedOrigins) => {
 
     socket.on('send_message', async (data) => {
       try {
+        if (!socketLimiter.allow(socket.id)) {
+          socket.emit('error', { message: 'Rate limit exceeded' });
+          return;
+        }
         if (!data || typeof data !== 'object') {
           socket.emit('error', { message: 'Invalid message payload' });
           return;
@@ -209,6 +219,10 @@ export const initSocket = (httpServer, allowedOrigins) => {
 
     socket.on('call_user', async (data) => {
       try {
+        if (!socketLimiter.allow(socket.id)) {
+          socket.emit('call_failed', { message: 'Rate limit exceeded' });
+          return;
+        }
         if (!data || typeof data !== 'object') {
           socket.emit('call_failed', { message: 'Invalid call payload' });
           return;
@@ -314,6 +328,7 @@ export const initSocket = (httpServer, allowedOrigins) => {
     socket.on('webrtc_ice_candidate', relayWebRTCSignal('webrtc_ice_candidate', 'candidate'));
 
     socket.on('disconnect', () => {
+      socketLimiter.clear(socket.id);
       const sockets = userSockets.get(userId);
       if (sockets) {
         sockets.delete(socket.id);
