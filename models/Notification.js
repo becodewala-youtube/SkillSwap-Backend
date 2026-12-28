@@ -1,58 +1,49 @@
 import mongoose from 'mongoose';
+import { NOTIFICATION_PRIORITIES, NOTIFICATION_TYPES } from '../constants/index.js';
 
 const notificationSchema = new mongoose.Schema({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
-    required: true
+    required: true,
   },
   type: {
     type: String,
     required: true,
-    enum: [
-      'skill_request',
-      'request_accepted',
-      'request_rejected',
-      'request_completed',
-      'message',
-      'review_received',
-      'skill_endorsed',
-      'system'
-    ]
+    enum: NOTIFICATION_TYPES,
   },
   title: {
     type: String,
     required: true,
-    maxlength: 100
+    maxlength: 100,
   },
   message: {
     type: String,
     required: true,
-    maxlength: 500
+    maxlength: 500,
   },
   data: {
     requestId: mongoose.Schema.Types.ObjectId,
     skillId: mongoose.Schema.Types.ObjectId,
     userId: mongoose.Schema.Types.ObjectId,
     reviewId: mongoose.Schema.Types.ObjectId,
-    messageId: mongoose.Schema.Types.ObjectId
+    messageId: mongoose.Schema.Types.ObjectId,
   },
   isRead: {
     type: Boolean,
-    default: false
+    default: false,
   },
   readAt: Date,
   actionUrl: String,
   priority: {
     type: String,
-    enum: ['low', 'medium', 'high'],
-    default: 'medium'
-  }
+    enum: NOTIFICATION_PRIORITIES,
+    default: 'medium',
+  },
 }, {
-  timestamps: true
+  timestamps: true,
 });
 
-// Create indexes programmatically
 notificationSchema.index({ userId: 1, isRead: 1 });
 notificationSchema.index({ userId: 1, createdAt: -1 });
 notificationSchema.index({ type: 1 });

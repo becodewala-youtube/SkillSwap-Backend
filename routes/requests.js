@@ -5,7 +5,7 @@ import User from '../models/User.js';
 import Notification from '../models/Notification.js';
 import { authenticate } from '../middleware/auth.js';
 import { validateSkillRequest, validatePagination } from '../middleware/validation.js';
-import { io } from '../server.js';
+import { getIO } from '../socket/io.js';
 
 const router = express.Router();
 
@@ -20,7 +20,7 @@ router.post('/', authenticate, validateSkillRequest, async (req, res) => {
       Skill.findById(senderSkillId)
     ]);
 
-    if (!receiverSkill || !receiverSkill.isActive) {
+    if (!receiverSkill || !receiverSkill.isActive || !receiverSkill.userId || !receiverSkill.userId.isActive) {
       return res.status(404).json({ message: 'Receiver skill not found' });
     }
 
@@ -80,7 +80,7 @@ router.post('/', authenticate, validateSkillRequest, async (req, res) => {
     });
 
     // Send real-time notification
-    io.to(`user_${receiverId}`).emit('notification', {
+    getIO()?.to(`user_${receiverId}`).emit('notification', {
       type: 'skill_request',
       notification,
       request: exchangeRequest
@@ -239,7 +239,7 @@ router.put('/:requestId/accept', authenticate, async (req, res) => {
     });
 
     // Send real-time notification
-    io.to(`user_${request.senderId._id}`).emit('notification', {
+    getIO()?.to(`user_${request.senderId._id}`).emit('notification', {
       type: 'request_accepted',
       notification,
       request
@@ -293,7 +293,7 @@ router.put('/:requestId/reject', authenticate, async (req, res) => {
     });
 
     // Send real-time notification
-    io.to(`user_${request.senderId._id}`).emit('notification', {
+    getIO()?.to(`user_${request.senderId._id}`).emit('notification', {
       type: 'request_rejected',
       notification,
       request
@@ -357,7 +357,7 @@ router.put('/:requestId/complete', authenticate, async (req, res) => {
     });
 
     // Send real-time notification
-    io.to(`user_${otherUserId}`).emit('notification', {
+    getIO()?.to(`user_${otherUserId}`).emit('notification', {
       type: 'request_completed',
       notification,
       request
@@ -419,7 +419,7 @@ router.put('/:requestId/cancel', authenticate, async (req, res) => {
     });
 
     // Send real-time notification
-    io.to(`user_${otherUserId}`).emit('notification', {
+    getIO()?.to(`user_${otherUserId}`).emit('notification', {
       type: 'request_cancelled',
       notification,
       request

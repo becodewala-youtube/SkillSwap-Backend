@@ -56,12 +56,12 @@ router.put('/profile', authenticate, validateUpdateProfile, async (req, res) => 
     const user = await User.findByIdAndUpdate(
       req.user._id,
       updates,
-      { new: true, runValidators: true }
-    ).select('-password -refreshToken');
+      { returnDocument: 'after', runValidators: true }
+    );
 
     res.json({
       message: 'Profile updated successfully',
-      user: user.getPublicProfile()
+      user: user.getAuthProfile()
     });
   } catch (error) {
     console.error('Update profile error:', error);

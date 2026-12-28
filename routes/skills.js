@@ -9,10 +9,13 @@ const router = express.Router();
 // Create skill
 router.post('/', authenticate, validateSkill, async (req, res) => {
   try {
-    const skillData = {
-      ...req.body,
-      userId: req.user._id
-    };
+    const allowedFields = ['title', 'description', 'category', 'proficiency', 'tags', 'availableDays', 'availableTimeSlots'];
+    const skillData = { userId: req.user._id };
+    for (const field of allowedFields) {
+      if (req.body[field] !== undefined) {
+        skillData[field] = req.body[field];
+      }
+    }
 
     const skill = new Skill(skillData);
     await skill.save();
