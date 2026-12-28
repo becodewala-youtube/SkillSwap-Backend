@@ -1,14 +1,16 @@
 import express from 'express';
 import Notification from '../models/Notification.js';
 import { authenticate } from '../middleware/auth.js';
-import { validatePagination } from '../middleware/validation.js';
+import { validateObjectId, validatePagination } from '../middleware/validation.js';
 
 const router = express.Router();
 
 // Get user notifications
 router.get('/', authenticate, validatePagination, async (req, res) => {
   try {
-    const { page = 1, limit = 20, unreadOnly = false } = req.query;
+    const page = req.query.page || 1;
+    const limit = req.query.limit || 20;
+    const { unreadOnly = false } = req.query;
     const skip = (page - 1) * limit;
 
     const query = { userId: req.user._id };
@@ -55,7 +57,7 @@ router.get('/unread/count', authenticate, async (req, res) => {
 });
 
 // Mark notification as read
-router.put('/:notificationId/read', authenticate, async (req, res) => {
+router.put('/:notificationId/read', authenticate, validateObjectId('notificationId'), async (req, res) => {
   try {
     const { notificationId } = req.params;
 
@@ -101,7 +103,7 @@ router.put('/read/all', authenticate, async (req, res) => {
 });
 
 // Delete notification
-router.delete('/:notificationId', authenticate, async (req, res) => {
+router.delete('/:notificationId', authenticate, validateObjectId('notificationId'), async (req, res) => {
   try {
     const { notificationId } = req.params;
 
@@ -139,7 +141,7 @@ router.delete('/read/all', authenticate, async (req, res) => {
 });
 
 // Get notification by ID
-router.get('/:notificationId', authenticate, async (req, res) => {
+router.get('/:notificationId', authenticate, validateObjectId('notificationId'), async (req, res) => {
   try {
     const { notificationId } = req.params;
 

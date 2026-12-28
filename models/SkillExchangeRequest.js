@@ -64,28 +64,36 @@ const skillExchangeRequestSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
   },
-  cancellationReason: String
+  cancellationReason: String,
+  pairKey: {
+    type: String,
+  },
 }, {
   timestamps: true
 });
 
-// Create indexes programmatically to avoid conflicts
+// Helper to build a deterministic key independent of sender/receiver direction
+skillExchangeRequestSchema.statics.buildPairKey = function (userA, userB, skillA, skillB) {
+  const users = [String(userA), String(userB)].sort();
+  const skills = [String(skillA), String(skillB)].sort();
+  return `${users[0]}_${users[1]}_${skills[0]}_${skills[1]}`;
+};
+
 skillExchangeRequestSchema.index({ senderId: 1, status: 1 });
 skillExchangeRequestSchema.index({ receiverId: 1, status: 1 });
+skillExchangeRequestSchema.index({ senderSkillId: 1 });
+skillExchangeRequestSchema.index({ receiverSkillId: 1 });
 skillExchangeRequestSchema.index({ status: 1 });
 skillExchangeRequestSchema.index({ createdAt: -1 });
 skillExchangeRequestSchema.index({ scheduledDate: 1 });
 
-// Create compound index for preventing duplicate pending requests
-skillExchangeRequestSchema.index({ 
-  senderId: 1, 
-  receiverId: 1, 
-  senderSkillId: 1, 
-  receiverSkillId: 1,
-  status: 1 
-}, { 
-  unique: true,
-  partialFilterExpression: { status: 'pending' }
-});
+// Prevent duplicate pending requests in either direction (A->B or B->A)
+skillExchangeRequestSchema.index(
+  { pairKey: 1, status: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: 'pending', pairKey: { $type: 'string' } },
+  }
+);
 
 export default mongoose.model('SkillExchangeRequest', skillExchangeRequestSchema);

@@ -1,13 +1,13 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import { createServer } from 'http';
 import passport from './config/passport.js';
 import { validateEnv, getAllowedOrigins } from './config/env.js';
 import connectDB from './config/database.js';
 import { initSocket } from './socket/index.js';
+import { globalLimiter } from './middleware/rateLimiters.js';
 import authRoutes from './routes/auth.js';
 import userRoutes from './routes/users.js';
 import skillRoutes from './routes/skills.js';
@@ -27,6 +27,9 @@ const allowedOrigins = getAllowedOrigins();
 const app = express();
 const server = createServer(app);
 
+// Trust first reverse proxy hop (Render / load balancer) for accurate client IPs in rate limiting
+app.set('trust proxy', 1);
+
 // Connect to MongoDB
 connectDB();
 
@@ -40,19 +43,12 @@ app.use(cors({
   credentials: true,
 }));
 
-// Rate limiting
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 200,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: 'Too many requests from this IP, please try again later.' },
-});
-app.use('/api/', limiter);
+// Global rate limiting (JSON responses)
+app.use('/api/', globalLimiter);
 
-// Body parsing middleware
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+// Tighter body limits for JSON API endpoints (file uploads use multipart)
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Routes
 app.use('/api/auth', authRoutes);
@@ -69,16 +65,28 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'OK', message: 'SkillSwap API is running' });
 });
 
-// Initialize Socket.io (breaks circular imports with routes)
+// Initialize Socket.io
 initSocket(server, allowedOrigins);
 
-// Error handling middleware (handles Multer upload errors cleanly)
+// Centralized error handling middleware
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
     const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
     return res.status(status).json({ message: err.message, code: err.code });
   }
-  if (err && err.statusCode && err.statusCode >= 400 && err.statusCode < 500) {
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({ message: 'Invalid JSON payload' });
+  }
+  if (err?.name === 'CastError') {
+    return res.status(400).json({ message: `Invalid ${err.path || 'identifier'}` });
+  }
+  if (err?.name === 'ValidationError') {
+    return res.status(400).json({ message: err.message });
+  }
+  if (err?.code === 11000) {
+    return res.status(409).json({ message: 'Resource already exists' });
+  }
+  if (err?.statusCode && err.statusCode >= 400 && err.statusCode < 500) {
     return res.status(err.statusCode).json({ message: err.message });
   }
   console.error(err?.stack || err);

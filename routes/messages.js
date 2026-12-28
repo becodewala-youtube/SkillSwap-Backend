@@ -2,15 +2,20 @@ import express from 'express';
 import Message from '../models/Message.js';
 import SkillExchangeRequest from '../models/SkillExchangeRequest.js';
 import { authenticate } from '../middleware/auth.js';
-import { validatePagination } from '../middleware/validation.js';
+import {
+  validateMessage,
+  validateObjectId,
+  validatePagination,
+} from '../middleware/validation.js';
 
 const router = express.Router();
 
 // Get messages for a request
-router.get('/request/:requestId', authenticate, validatePagination, async (req, res) => {
+router.get('/request/:requestId', authenticate, validateObjectId('requestId'), validatePagination, async (req, res) => {
   try {
     const { requestId } = req.params;
-    const { page = 1, limit = 50 } = req.query;
+    const page = req.query.page || 1;
+    const limit = req.query.limit || 50;
 
     // Check if user is part of the request
     const request = await SkillExchangeRequest.findById(requestId);
@@ -123,9 +128,9 @@ router.get('/conversations', authenticate, async (req, res) => {
 });
 
 // Send message (HTTP endpoint for backup)
-router.post('/', authenticate, async (req, res) => {
+router.post('/', authenticate, validateMessage, async (req, res) => {
   try {
-    const { requestId, content } = req.body;
+    const { requestId, content, messageType = 'text', attachment } = req.body;
 
     // Validate request
     const request = await SkillExchangeRequest.findById(requestId);
@@ -151,12 +156,24 @@ router.post('/', authenticate, async (req, res) => {
       ? request.receiverId
       : request.senderId;
 
+    const sanitizedAttachment =
+      attachment && typeof attachment === 'object'
+        ? {
+            url: attachment.url,
+            name: attachment.name,
+            size: attachment.size,
+            type: attachment.type,
+          }
+        : null;
+
     // Create message
     const message = new Message({
       senderId: req.user._id,
       receiverId,
       requestId,
       content,
+      messageType,
+      attachment: sanitizedAttachment,
       timestamp: new Date()
     });
 
@@ -174,7 +191,7 @@ router.post('/', authenticate, async (req, res) => {
 });
 
 // Mark messages as read
-router.put('/read/:requestId', authenticate, async (req, res) => {
+router.put('/read/:requestId', authenticate, validateObjectId('requestId'), async (req, res) => {
   try {
     const { requestId } = req.params;
 

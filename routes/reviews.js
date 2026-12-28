@@ -5,17 +5,26 @@ import User from '../models/User.js';
 import Skill from '../models/Skill.js';
 import Notification from '../models/Notification.js';
 import { authenticate } from '../middleware/auth.js';
-import { validateReview, validatePagination } from '../middleware/validation.js';
+import {
+  validateCreateReview,
+  validateObjectId,
+  validatePagination,
+  validateReason,
+  validateReview,
+} from '../middleware/validation.js';
+import {
+  recomputeUserAndSkillRatings,
+  runWithOptionalTransaction,
+} from '../utils/ratings.js';
 import { getIO } from '../socket/io.js';
 
 const router = express.Router();
 
 // Create review
-router.post('/', authenticate, validateReview, async (req, res) => {
+router.post('/', authenticate, validateCreateReview, async (req, res) => {
   try {
     const { requestId, rating, review, categories } = req.body;
 
-    // Validate request exists and is completed
     const exchangeRequest = await SkillExchangeRequest.findById(requestId);
     if (!exchangeRequest) {
       return res.status(404).json({ message: 'Exchange request not found' });
@@ -25,122 +34,98 @@ router.post('/', authenticate, validateReview, async (req, res) => {
       return res.status(400).json({ message: 'Can only review completed exchanges' });
     }
 
-    // Check if user is part of the exchange
-    const isAuthorized = exchangeRequest.senderId.toString() === req.user._id.toString() ||
-                        exchangeRequest.receiverId.toString() === req.user._id.toString();
-
-    if (!isAuthorized) {
+    const isSender = exchangeRequest.senderId.toString() === req.user._id.toString();
+    const isReceiver = exchangeRequest.receiverId.toString() === req.user._id.toString();
+    if (!isSender && !isReceiver) {
       return res.status(403).json({ message: 'Not authorized to review this exchange' });
     }
 
-    // Determine who is being reviewed
-    const reviewedUserId = exchangeRequest.senderId.toString() === req.user._id.toString()
-      ? exchangeRequest.receiverId
-      : exchangeRequest.senderId;
+    const reviewedUserId = isSender ? exchangeRequest.receiverId : exchangeRequest.senderId;
+    const skillId = isSender ? exchangeRequest.receiverSkillId : exchangeRequest.senderSkillId;
 
-    const skillId = exchangeRequest.senderId.toString() === req.user._id.toString()
-      ? exchangeRequest.receiverSkillId
-      : exchangeRequest.senderSkillId;
-
-    // Check if review already exists
-    const existingReview = await Review.findOne({
-      reviewerId: req.user._id,
-      requestId
-    });
-
-    if (existingReview) {
-      return res.status(400).json({ message: 'You have already reviewed this exchange' });
-    }
-
-    // Create review
-    const newReview = new Review({
-      reviewerId: req.user._id,
-      reviewedUserId,
-      requestId,
-      skillId,
-      rating,
-      review,
-      categories
-    });
-
-    await newReview.save();
-
-    // Update user's rating
     const reviewedUser = await User.findById(reviewedUserId);
-    reviewedUser.updateRating(rating);
-    await reviewedUser.save();
-
-    // Update skill's rating
-    const skill = await Skill.findById(skillId);
-    if (skill) {
-      skill.updateRating(rating);
-      await skill.save();
+    if (!reviewedUser) {
+      return res.status(404).json({ message: 'Reviewed user no longer exists' });
     }
 
-    // Populate review data
+    const existingReview = await Review.findOne({ reviewerId: req.user._id, requestId });
+    if (existingReview) {
+      return res.status(409).json({ message: 'You have already reviewed this exchange' });
+    }
+
+    const newReview = await runWithOptionalTransaction(async (session) => {
+      const doc = new Review({
+        reviewerId: req.user._id,
+        reviewedUserId,
+        requestId,
+        skillId,
+        rating,
+        review,
+        categories,
+      });
+      await doc.save(session ? { session } : {});
+      await recomputeUserAndSkillRatings(reviewedUserId, skillId, session);
+      return doc;
+    });
+
     await newReview.populate([
       { path: 'reviewerId', select: 'name avatar' },
-      { path: 'skillId', select: 'title category' }
+      { path: 'skillId', select: 'title category' },
     ]);
 
-    // Create notification
     const notification = await Notification.create({
       userId: reviewedUserId,
       type: 'review_received',
       title: 'New Review Received',
       message: `${req.user.name} left you a ${rating}-star review`,
-      data: { reviewId: newReview._id, userId: req.user._id }
+      data: { reviewId: newReview._id, userId: req.user._id },
     });
 
-    // Send real-time notification
     getIO()?.to(`user_${reviewedUserId}`).emit('notification', {
       type: 'review_received',
       notification,
-      review: newReview
+      review: newReview,
     });
 
     res.status(201).json({
       message: 'Review created successfully',
-      review: newReview
+      review: newReview,
     });
   } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({ message: 'You have already reviewed this exchange' });
+    }
     console.error('Create review error:', error);
     res.status(500).json({ message: 'Error creating review' });
   }
 });
 
 // Get reviews for a user
-router.get('/user/:userId', validatePagination, async (req, res) => {
+router.get('/user/:userId', validateObjectId('userId'), validatePagination, async (req, res) => {
   try {
     const { userId } = req.params;
-    const { page = 1, limit = 10 } = req.query;
-
+    const page = req.query.page || 1;
+    const limit = req.query.limit || 10;
     const skip = (page - 1) * limit;
 
+    const user = await User.findOne({ _id: userId, isActive: true }).select('_id');
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
     const [reviews, total] = await Promise.all([
-      Review.find({ 
-        reviewedUserId: userId,
-        isPublic: true
-      })
+      Review.find({ reviewedUserId: userId, isPublic: true })
         .populate('reviewerId', 'name avatar')
         .populate('skillId', 'title category')
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(parseInt(limit)),
-      Review.countDocuments({ 
-        reviewedUserId: userId,
-        isPublic: true
-      })
+        .limit(limit),
+      Review.countDocuments({ reviewedUserId: userId, isPublic: true }),
     ]);
 
     res.json({
       reviews,
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        pages: Math.ceil(total / limit)
-      }
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
   } catch (error) {
     console.error('Get user reviews error:', error);
@@ -151,7 +136,8 @@ router.get('/user/:userId', validatePagination, async (req, res) => {
 // Get reviews by current user
 router.get('/my-reviews', authenticate, validatePagination, async (req, res) => {
   try {
-    const { page = 1, limit = 10 } = req.query;
+    const page = req.query.page || 1;
+    const limit = req.query.limit || 10;
     const skip = (page - 1) * limit;
 
     const [reviews, total] = await Promise.all([
@@ -160,18 +146,13 @@ router.get('/my-reviews', authenticate, validatePagination, async (req, res) => 
         .populate('skillId', 'title category')
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(parseInt(limit)),
-      Review.countDocuments({ reviewerId: req.user._id })
+        .limit(limit),
+      Review.countDocuments({ reviewerId: req.user._id }),
     ]);
 
     res.json({
       reviews,
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        pages: Math.ceil(total / limit)
-      }
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
   } catch (error) {
     console.error('Get my reviews error:', error);
@@ -180,11 +161,9 @@ router.get('/my-reviews', authenticate, validatePagination, async (req, res) => 
 });
 
 // Get review by ID
-router.get('/:reviewId', async (req, res) => {
+router.get('/:reviewId', validateObjectId('reviewId'), async (req, res) => {
   try {
-    const { reviewId } = req.params;
-
-    const review = await Review.findById(reviewId)
+    const review = await Review.findById(req.params.reviewId)
       .populate('reviewerId', 'name avatar')
       .populate('reviewedUserId', 'name avatar')
       .populate('skillId', 'title category');
@@ -200,109 +179,67 @@ router.get('/:reviewId', async (req, res) => {
   }
 });
 
-// Update review
-router.put('/:reviewId', authenticate, validateReview, async (req, res) => {
+// Update review (transactional + exact aggregation recomputation)
+router.put('/:reviewId', authenticate, validateObjectId('reviewId'), validateReview, async (req, res) => {
   try {
     const { reviewId } = req.params;
     const { rating, review, categories } = req.body;
 
-    const existingReview = await Review.findOne({
-      _id: reviewId,
-      reviewerId: req.user._id
+    const updated = await runWithOptionalTransaction(async (session) => {
+      const findQuery = Review.findOne({ _id: reviewId, reviewerId: req.user._id });
+      if (session) findQuery.session(session);
+      const existingReview = await findQuery;
+      if (!existingReview) return null;
+
+      existingReview.rating = rating;
+      if (review !== undefined) existingReview.review = review;
+      if (categories !== undefined) existingReview.categories = categories;
+      await existingReview.save(session ? { session } : {});
+
+      await recomputeUserAndSkillRatings(
+        existingReview.reviewedUserId,
+        existingReview.skillId,
+        session
+      );
+      return existingReview;
     });
 
-    if (!existingReview) {
+    if (!updated) {
       return res.status(404).json({ message: 'Review not found or not authorized' });
     }
 
-    // Store old rating for user rating update
-    const oldRating = existingReview.rating;
-
-    // Update review
-    existingReview.rating = rating;
-    existingReview.review = review;
-    if (categories) existingReview.categories = categories;
-    await existingReview.save();
-
-    // Update user's rating
-    const reviewedUser = await User.findById(existingReview.reviewedUserId);
-    if (reviewedUser) {
-      // Recalculate rating: remove old rating and add new rating
-      const currentTotal = reviewedUser.rating.average * reviewedUser.rating.count;
-      const newTotal = currentTotal - oldRating + rating;
-      reviewedUser.rating.average = newTotal / reviewedUser.rating.count;
-      await reviewedUser.save();
-    }
-
-    // Update skill's rating
-    const skill = await Skill.findById(existingReview.skillId);
-    if (skill) {
-      // Recalculate skill rating
-      const currentTotal = skill.rating.average * skill.rating.count;
-      const newTotal = currentTotal - oldRating + rating;
-      skill.rating.average = newTotal / skill.rating.count;
-      await skill.save();
-    }
-
-    await existingReview.populate([
+    await updated.populate([
       { path: 'reviewerId', select: 'name avatar' },
-      { path: 'skillId', select: 'title category' }
+      { path: 'skillId', select: 'title category' },
     ]);
 
-    res.json({
-      message: 'Review updated successfully',
-      review: existingReview
-    });
+    res.json({ message: 'Review updated successfully', review: updated });
   } catch (error) {
     console.error('Update review error:', error);
     res.status(500).json({ message: 'Error updating review' });
   }
 });
 
-// Delete review
-router.delete('/:reviewId', authenticate, async (req, res) => {
+// Delete review (transactional + exact aggregation recomputation)
+router.delete('/:reviewId', authenticate, validateObjectId('reviewId'), async (req, res) => {
   try {
     const { reviewId } = req.params;
 
-    const review = await Review.findOne({
-      _id: reviewId,
-      reviewerId: req.user._id
+    const deleted = await runWithOptionalTransaction(async (session) => {
+      const opts = session ? { session } : {};
+      const review = await Review.findOneAndDelete(
+        { _id: reviewId, reviewerId: req.user._id },
+        opts
+      );
+      if (!review) return null;
+
+      await recomputeUserAndSkillRatings(review.reviewedUserId, review.skillId, session);
+      return review;
     });
 
-    if (!review) {
+    if (!deleted) {
       return res.status(404).json({ message: 'Review not found or not authorized' });
     }
-
-    // Update user's rating (remove this review from average)
-    const reviewedUser = await User.findById(review.reviewedUserId);
-    if (reviewedUser && reviewedUser.rating.count > 1) {
-      const currentTotal = reviewedUser.rating.average * reviewedUser.rating.count;
-      const newTotal = currentTotal - review.rating;
-      reviewedUser.rating.count -= 1;
-      reviewedUser.rating.average = newTotal / reviewedUser.rating.count;
-      await reviewedUser.save();
-    } else if (reviewedUser) {
-      // If this was the only review, reset rating
-      reviewedUser.rating.average = 0;
-      reviewedUser.rating.count = 0;
-      await reviewedUser.save();
-    }
-
-    // Update skill's rating
-    const skill = await Skill.findById(review.skillId);
-    if (skill && skill.rating.count > 1) {
-      const currentTotal = skill.rating.average * skill.rating.count;
-      const newTotal = currentTotal - review.rating;
-      skill.rating.count -= 1;
-      skill.rating.average = newTotal / skill.rating.count;
-      await skill.save();
-    } else if (skill) {
-      skill.rating.average = 0;
-      skill.rating.count = 0;
-      await skill.save();
-    }
-
-    await Review.findByIdAndDelete(reviewId);
 
     res.json({ message: 'Review deleted successfully' });
   } catch (error) {
@@ -312,34 +249,28 @@ router.delete('/:reviewId', authenticate, async (req, res) => {
 });
 
 // Report review
-router.post('/:reviewId/report', authenticate, async (req, res) => {
+router.post('/:reviewId/report', authenticate, validateObjectId('reviewId'), validateReason, async (req, res) => {
   try {
     const { reviewId } = req.params;
-    const { reason } = req.body;
+    const { reason = '' } = req.body;
 
-    const review = await Review.findById(reviewId);
+    const review = await Review.findOne({ _id: reviewId, isPublic: true });
     if (!review) {
       return res.status(404).json({ message: 'Review not found' });
     }
 
-    // Check if user already reported this review
-    const existingReport = review.reportedBy.find(
-      report => report.userId.toString() === req.user._id.toString()
+    const updated = await Review.findOneAndUpdate(
+      { _id: reviewId, isPublic: true, 'reportedBy.userId': { $ne: req.user._id } },
+      {
+        $push: { reportedBy: { userId: req.user._id, reason, reportedAt: new Date() } },
+        $set: { isReported: true },
+      },
+      { returnDocument: 'after' }
     );
 
-    if (existingReport) {
-      return res.status(400).json({ message: 'You have already reported this review' });
+    if (!updated) {
+      return res.status(409).json({ message: 'You have already reported this review' });
     }
-
-    // Add report
-    review.reportedBy.push({
-      userId: req.user._id,
-      reason,
-      reportedAt: new Date()
-    });
-
-    review.isReported = true;
-    await review.save();
 
     res.json({ message: 'Review reported successfully' });
   } catch (error) {
@@ -349,36 +280,30 @@ router.post('/:reviewId/report', authenticate, async (req, res) => {
 });
 
 // Get reviews for a skill
-router.get('/skill/:skillId', validatePagination, async (req, res) => {
+router.get('/skill/:skillId', validateObjectId('skillId'), validatePagination, async (req, res) => {
   try {
     const { skillId } = req.params;
-    const { page = 1, limit = 10 } = req.query;
-
+    const page = req.query.page || 1;
+    const limit = req.query.limit || 10;
     const skip = (page - 1) * limit;
 
+    const skill = await Skill.findOne({ _id: skillId, isActive: true }).select('_id');
+    if (!skill) {
+      return res.status(404).json({ message: 'Skill not found' });
+    }
+
     const [reviews, total] = await Promise.all([
-      Review.find({ 
-        skillId,
-        isPublic: true
-      })
+      Review.find({ skillId, isPublic: true })
         .populate('reviewerId', 'name avatar')
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(parseInt(limit)),
-      Review.countDocuments({ 
-        skillId,
-        isPublic: true
-      })
+        .limit(limit),
+      Review.countDocuments({ skillId, isPublic: true }),
     ]);
 
     res.json({
       reviews,
-      pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
-        total,
-        pages: Math.ceil(total / limit)
-      }
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
   } catch (error) {
     console.error('Get skill reviews error:', error);
