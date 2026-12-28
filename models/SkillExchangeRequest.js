@@ -59,6 +59,14 @@ const skillExchangeRequestSchema = new mongoose.Schema({
     min: 1,
     max: 5
   },
+  senderConfirmedCompleted: {
+    type: Boolean,
+    default: false,
+  },
+  receiverConfirmedCompleted: {
+    type: Boolean,
+    default: false,
+  },
   completedAt: Date,
   cancelledBy: {
     type: mongoose.Schema.Types.ObjectId,

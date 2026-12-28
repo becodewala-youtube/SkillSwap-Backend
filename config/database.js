@@ -1,64 +1,73 @@
 import mongoose from 'mongoose';
+import User from '../models/User.js';
+import Skill from '../models/Skill.js';
+import SkillExchangeRequest from '../models/SkillExchangeRequest.js';
+import Message from '../models/Message.js';
+import Review from '../models/Review.js';
+import Notification from '../models/Notification.js';
+import Upload from '../models/Upload.js';
+import OAuthCode from '../models/OAuthCode.js';
+import RefreshToken from '../models/RefreshToken.js';
+import Follow from '../models/Follow.js';
+import Block from '../models/Block.js';
+import Report from '../models/Report.js';
+import CallLog from '../models/CallLog.js';
+import { logger } from '../utils/logger.js';
 
-const connectDB = async () => {
-  try {
-    const conn = await mongoose.connect(process.env.MONGODB_URI);
+const ALL_MODELS = [
+  User,
+  Skill,
+  SkillExchangeRequest,
+  Message,
+  Review,
+  Notification,
+  Upload,
+  OAuthCode,
+  RefreshToken,
+  Follow,
+  Block,
+  Report,
+  CallLog,
+];
 
-    console.log(`MongoDB Connected: ${conn.connection.host}`);
-    
-    // Create indexes for better performance
-    await createIndexes();
-  } catch (error) {
-    console.error('Error connecting to MongoDB:', error.message);
-    process.exit(1);
+let listenersRegistered = false;
+
+const registerConnectionListeners = () => {
+  if (listenersRegistered) return;
+  listenersRegistered = true;
+
+  mongoose.connection.on('error', (err) => {
+    logger.error({ err }, 'MongoDB connection error');
+  });
+  mongoose.connection.on('disconnected', () => {
+    logger.warn('MongoDB disconnected');
+  });
+  mongoose.connection.on('reconnected', () => {
+    logger.info('MongoDB reconnected');
+  });
+};
+
+const connectDB = async ({ ensureIndexes = true } = {}) => {
+  registerConnectionListeners();
+
+  const conn = await mongoose.connect(process.env.MONGODB_URI);
+  logger.info({ host: conn.connection.host }, 'MongoDB connected');
+
+  if (ensureIndexes) {
+    await Promise.all(ALL_MODELS.map((Model) => Model.createIndexes()));
+    logger.info('MongoDB indexes verified');
+  }
+
+  return conn;
+};
+
+export const disconnectDB = async () => {
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect();
+    logger.info('MongoDB disconnected gracefully');
   }
 };
 
-const createIndexes = async () => {
-  try {
-    // User model indexes
-    const User = (await import('../models/User.js')).default;
-    
-    // Check if indexes already exist before creating them
-    const userIndexes = await User.collection.getIndexes();
-    const hasEmailIndex = Object.keys(userIndexes).some(key => key.includes('email'));
-    
-    if (!hasEmailIndex) {
-      await User.collection.createIndex({ email: 1 }, { unique: true });
-    }
-    
-    // Skill model indexes
-    const Skill = (await import('../models/Skill.js')).default;
-    const skillIndexes = await Skill.collection.getIndexes();
-    
-    // Create text index if it doesn't exist
-    const hasTextIndex = Object.keys(skillIndexes).some(key => key.includes('text'));
-    if (!hasTextIndex) {
-      await Skill.collection.createIndex({ title: 'text', description: 'text', tags: 'text' });
-    }
-    
-    // Create other indexes if they don't exist
-    const indexesToCreate = [
-      { category: 1 },
-      { proficiency: 1 },
-      { userId: 1 },
-      { 'rating.average': -1 },
-      { exchangeCount: -1 },
-      { createdAt: -1 }
-    ];
-    
-    for (const indexSpec of indexesToCreate) {
-      const indexKey = Object.keys(indexSpec)[0];
-      const hasIndex = Object.keys(skillIndexes).some(key => key.includes(indexKey));
-      if (!hasIndex) {
-        await Skill.collection.createIndex(indexSpec);
-      }
-    }
-    
-    console.log('Database indexes created successfully');
-  } catch (error) {
-    console.error('Error creating indexes:', error);
-  }
-};
+export const isDatabaseReady = () => mongoose.connection.readyState === 1;
 
 export default connectDB;
