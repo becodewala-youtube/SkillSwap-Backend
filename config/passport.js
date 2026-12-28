@@ -1,83 +1,86 @@
 import passport from 'passport';
 import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
-import { Strategy as JwtStrategy, ExtractJwt } from 'passport-jwt';
 import User from '../models/User.js';
-import dotenv from 'dotenv';
+import { getGoogleCallbackUrl } from './env.js';
+import { normalizeEmailForLookup } from '../utils/emailNormalize.js';
 
-dotenv.config();
+export const isGoogleOAuthConfigured = () =>
+  Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
 
-// JWT Strategy
-passport.use(new JwtStrategy({
-  jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-  secretOrKey: process.env.JWT_SECRET
-}, async (payload, done) => {
-  try {
-    const user = await User.findById(payload.userId);
-    if (user) {
-      return done(null, user);
-    }
-    return done(null, false);
-  } catch (error) {
-    return done(error, false);
-  }
-}));
+if (isGoogleOAuthConfigured()) {
+  passport.use(
+    new GoogleStrategy(
+      {
+        clientID: process.env.GOOGLE_CLIENT_ID,
+        clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+        callbackURL: getGoogleCallbackUrl(),
+      },
+      async (accessToken, refreshToken, profile, done) => {
+        try {
+          const primaryEmail = profile?.emails?.[0];
+          const rawEmail = primaryEmail?.value;
+          const isEmailVerified = primaryEmail?.verified === true;
 
-// Google OAuth Strategy
-passport.use(new GoogleStrategy({
-  clientID: process.env.GOOGLE_CLIENT_ID,
-  clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-  callbackURL: process.env.NODE_ENV === 'production'
-  ? 'https://skillswap-backend-z2l9.onrender.com/api/auth/google/callback'
-  : '/api/auth/google/callback'
+          if (!rawEmail || !isEmailVerified) {
+            return done(null, false, { message: 'Google account must provide a verified email.' });
+          }
 
-}, async (accessToken, refreshToken, profile, done) => {
-  try {
-    // Check if user already exists with this Google ID
-    let user = await User.findOne({ googleId: profile.id });
-    
-    if (user) {
-      return done(null, user);
-    }
-    
-    // Check if user exists with the same email
-    user = await User.findOne({ email: profile.emails[0].value });
-    
-    if (user) {
-      // Link Google account to existing user
-      user.googleId = profile.id;
-      user.avatar = user.avatar || profile.photos[0]?.value;
-      await user.save();
-      return done(null, user);
-    }
-    
-    // Create new user
-    user = new User({
-      googleId: profile.id,
-      name: profile.displayName,
-      email: profile.emails[0].value,
-      avatar: profile.photos[0]?.value,
-      isEmailVerified: true, // Google accounts are pre-verified
-      provider: 'google'
-    });
-    
-    await user.save();
-    return done(null, user);
-  } catch (error) {
-    return done(error, null);
-  }
-}));
+          const email = normalizeEmailForLookup(rawEmail);
+          const googleAvatar = profile?.photos?.[0]?.value || '';
 
-passport.serializeUser((user, done) => {
-  done(null, user._id);
-});
+          // 1. Existing user already linked to this Google ID
+          let user = await User.findOne({ googleId: profile.id }).select('+password +refreshToken');
+          if (user) {
+            if (!user.isActive) {
+              return done(null, false, { message: 'Account is deactivated.' });
+            }
+            return done(null, user);
+          }
 
-passport.deserializeUser(async (id, done) => {
-  try {
-    const user = await User.findById(id);
-    done(null, user);
-  } catch (error) {
-    done(error, null);
-  }
-});
+          // 2. Existing user with matching normalized email
+          user = await User.findOne({ email }).select('+password +refreshToken');
+          if (user) {
+            if (!user.isActive) {
+              return done(null, false, { message: 'Account is deactivated.' });
+            }
+
+            if (!user.isVerified) {
+              // Prevent pre-account takeover: clear attacker-set password & tokens
+              user.password = undefined;
+              user.refreshToken = undefined;
+              user.verificationToken = undefined;
+              user.resetPasswordToken = undefined;
+              user.resetPasswordExpires = undefined;
+              user.providers = ['google'];
+              user.isVerified = true;
+            } else if (!user.providers.includes('google')) {
+              user.providers.push('google');
+            }
+
+            user.googleId = profile.id;
+            user.avatar = user.avatar || googleAvatar;
+            await user.save();
+            return done(null, user);
+          }
+
+          // 3. Create new Google user with schema-valid fields
+          user = new User({
+            googleId: profile.id,
+            name: (profile.displayName || email.split('@')[0]).trim().slice(0, 100),
+            email,
+            avatar: googleAvatar,
+            isVerified: true,
+            providers: ['google'],
+          });
+
+          await user.save();
+          return done(null, user);
+        } catch (error) {
+          return done(error, null);
+        }
+      }
+    )
+  );
+}
 
 export default passport;

@@ -85,8 +85,7 @@ skillExchangeRequestSchema.index({
   status: 1 
 }, { 
   unique: true,
-  partialFilterExpression: { status: 'pending' },
-  background: true
+  partialFilterExpression: { status: 'pending' }
 });
 
 export default mongoose.model('SkillExchangeRequest', skillExchangeRequestSchema);

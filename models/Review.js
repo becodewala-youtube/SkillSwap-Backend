@@ -79,6 +79,6 @@ reviewSchema.index({ createdAt: -1 });
 reviewSchema.index({ 
   reviewerId: 1, 
   requestId: 1 
-}, { unique: true, background: true });
+}, { unique: true });
 
 export default mongoose.model('Review', reviewSchema);

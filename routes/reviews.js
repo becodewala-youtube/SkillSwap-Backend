@@ -6,7 +6,7 @@ import Skill from '../models/Skill.js';
 import Notification from '../models/Notification.js';
 import { authenticate } from '../middleware/auth.js';
 import { validateReview, validatePagination } from '../middleware/validation.js';
-import { io } from '../server.js';
+import { getIO } from '../socket/io.js';
 
 const router = express.Router();
 
@@ -93,7 +93,7 @@ router.post('/', authenticate, validateReview, async (req, res) => {
     });
 
     // Send real-time notification
-    io.to(`user_${reviewedUserId}`).emit('notification', {
+    getIO()?.to(`user_${reviewedUserId}`).emit('notification', {
       type: 'review_received',
       notification,
       review: newReview

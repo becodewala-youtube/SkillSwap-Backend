@@ -1,27 +1,44 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 
-// In backend/middleware/auth.js, add email verification check:
+const extractBearerToken = (authHeader) => {
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+  return match ? match[1] : null;
+};
+
+const verifyAccessToken = async (token) => {
+  const decoded = jwt.verify(token, process.env.JWT_SECRET);
+  if (decoded.type !== 'access' || !decoded.userId) {
+    const err = new Error('Invalid token type.');
+    err.name = 'InvalidTokenTypeError';
+    throw err;
+  }
+
+  const user = await User.findById(decoded.userId);
+  if (!user || !user.isActive) {
+    return null;
+  }
+
+  return user;
+};
+
 export const authenticate = async (req, res, next) => {
   try {
-    const token = req.header('Authorization')?.replace('Bearer ', '');
-    
+    const token = extractBearerToken(req.header('Authorization'));
     if (!token) {
       return res.status(401).json({ message: 'Access denied. No token provided.' });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.userId).select('-password -refreshToken');
-    
-    if (!user || !user.isActive) {
+    const user = await verifyAccessToken(token);
+    if (!user) {
       return res.status(401).json({ message: 'Invalid token or user not found.' });
     }
 
-    // Check email verification
     if (!user.isVerified) {
-      return res.status(403).json({ 
+      return res.status(403).json({
         message: 'Please verify your email address to access this feature.',
-        requiresVerification: true 
+        requiresVerification: true,
       });
     }
 
@@ -31,29 +48,52 @@ export const authenticate = async (req, res, next) => {
     if (error.name === 'TokenExpiredError') {
       return res.status(401).json({ message: 'Token expired.' });
     }
-    res.status(401).json({ message: 'Invalid token.' });
+    return res.status(401).json({ message: 'Invalid token.' });
+  }
+};
+
+export const authenticateAllowUnverified = async (req, res, next) => {
+  try {
+    const token = extractBearerToken(req.header('Authorization'));
+    if (!token) {
+      return res.status(401).json({ message: 'Access denied. No token provided.' });
+    }
+
+    const user = await verifyAccessToken(token);
+    if (!user) {
+      return res.status(401).json({ message: 'Invalid token or user not found.' });
+    }
+
+    req.user = user;
+    next();
+  } catch (error) {
+    if (error.name === 'TokenExpiredError') {
+      return res.status(401).json({ message: 'Token expired.' });
+    }
+    return res.status(401).json({ message: 'Invalid token.' });
   }
 };
 
 export const authenticateSocket = async (socket, next) => {
   try {
-    const token = socket.handshake.auth.token;
-    
-    if (!token) {
+    const token = socket.handshake?.auth?.token;
+    if (!token || typeof token !== 'string') {
       return next(new Error('Authentication error: No token provided'));
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.userId).select('-password -refreshToken');
-    
-    if (!user || !user.isActive) {
+    const user = await verifyAccessToken(token);
+    if (!user) {
       return next(new Error('Authentication error: Invalid token or user not found'));
+    }
+
+    if (!user.isVerified) {
+      return next(new Error('Authentication error: Email verification required'));
     }
 
     socket.userId = user._id.toString();
     socket.user = user;
     next();
-  } catch (error) {
+  } catch {
     next(new Error('Authentication error: Invalid token'));
   }
 };
@@ -74,22 +114,24 @@ export const authorize = (...roles) => {
 
 export const validateRefreshToken = async (req, res, next) => {
   try {
-    const { refreshToken } = req.body;
-    
-    if (!refreshToken) {
+    const { refreshToken } = req.body || {};
+    if (!refreshToken || typeof refreshToken !== 'string') {
       return res.status(401).json({ message: 'Refresh token required.' });
     }
 
     const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
-    const user = await User.findById(decoded.userId);
-    
-    if (!user || user.refreshToken !== refreshToken || !user.isActive) {
+    if (decoded.type !== 'refresh' || !decoded.userId) {
+      return res.status(401).json({ message: 'Invalid refresh token.' });
+    }
+
+    const user = await User.findById(decoded.userId).select('+refreshToken');
+    if (!user || !user.isActive || !user.isVerified || user.refreshToken !== refreshToken) {
       return res.status(401).json({ message: 'Invalid refresh token.' });
     }
 
     req.user = user;
     next();
-  } catch (error) {
-    res.status(401).json({ message: 'Invalid refresh token.' });
+  } catch {
+    return res.status(401).json({ message: 'Invalid refresh token.' });
   }
 };

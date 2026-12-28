@@ -24,7 +24,7 @@ const createIndexes = async () => {
     const hasEmailIndex = Object.keys(userIndexes).some(key => key.includes('email'));
     
     if (!hasEmailIndex) {
-      await User.collection.createIndex({ email: 1 }, { unique: true, background: true });
+      await User.collection.createIndex({ email: 1 }, { unique: true });
     }
     
     // Skill model indexes
@@ -34,10 +34,7 @@ const createIndexes = async () => {
     // Create text index if it doesn't exist
     const hasTextIndex = Object.keys(skillIndexes).some(key => key.includes('text'));
     if (!hasTextIndex) {
-      await Skill.collection.createIndex(
-        { title: 'text', description: 'text', tags: 'text' },
-        { background: true }
-      );
+      await Skill.collection.createIndex({ title: 'text', description: 'text', tags: 'text' });
     }
     
     // Create other indexes if they don't exist
@@ -54,7 +51,7 @@ const createIndexes = async () => {
       const indexKey = Object.keys(indexSpec)[0];
       const hasIndex = Object.keys(skillIndexes).some(key => key.includes(indexKey));
       if (!hasIndex) {
-        await Skill.collection.createIndex(indexSpec, { background: true });
+        await Skill.collection.createIndex(indexSpec);
       }
     }
     
