@@ -1,0 +1,173 @@
+openapi: 3.1.0
+info:
+  title: SkillSwap Backend API
+  version: 1.0.0
+  description: REST API for peer-to-peer skill exchange, messaging, WebRTC call metadata, reviews, uploads, social actions, and moderation.
+servers:
+  - url: http://localhost:5000
+    description: Local development
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+paths:
+  /api/health:
+    get: { summary: Summary health check (DB-aware), responses: { '200': { description: OK }, '503': { description: Degraded } } }
+  /api/health/live:
+    get: { summary: Liveness probe, responses: { '200': { description: Process alive } } }
+  /api/health/ready:
+    get: { summary: Readiness probe (MongoDB ping), responses: { '200': { description: Ready }, '503': { description: Not ready } } }
+  /api/auth/register:
+    post: { summary: Register account, responses: { '201': { description: Registered }, '400': { description: Validation failed }, '409': { description: Duplicate email } } }
+  /api/auth/resend-verification:
+    post: { summary: Resend email verification link, responses: { '200': { description: Generic confirmation } } }
+  /api/auth/verify/{token}:
+    post: { summary: Verify email address (POST only; GET returns 405), responses: { '200': { description: Verified }, '400': { description: Invalid or expired token } } }
+  /api/auth/login:
+    post: { summary: Login with verified email and password, responses: { '200': { description: Tokens + auth profile }, '401': { description: Invalid credentials }, '403': { description: Email unverified } } }
+  /api/auth/google:
+    get: { summary: Start Google OAuth flow with CSRF state cookie, responses: { '302': { description: Redirect to Google } } }
+  /api/auth/google/callback:
+    get: { summary: Google OAuth callback; redirects with short-lived one-time code, responses: { '302': { description: Redirect to frontend /login?code=... } } }
+  /api/auth/oauth/exchange:
+    post: { summary: Exchange one-time OAuth code for JWT tokens, responses: { '200': { description: Tokens + auth profile }, '401': { description: Invalid or expired code } } }
+  /api/auth/refresh:
+    post: { summary: Rotate refresh token (reuse detection enabled), responses: { '200': { description: New token pair }, '401': { description: Invalid/revoked token } } }
+  /api/auth/logout:
+    post: { summary: Revoke current refresh token, security: [{ bearerAuth: [] }], responses: { '200': { description: Logged out } } }
+  /api/auth/logout-all:
+    post: { summary: Revoke all active refresh tokens, security: [{ bearerAuth: [] }], responses: { '200': { description: Logged out everywhere } } }
+  /api/auth/change-password:
+    put: { summary: Change password and revoke all sessions, security: [{ bearerAuth: [] }], responses: { '200': { description: Changed } } }
+  /api/auth/forgot-password:
+    post: { summary: Request password reset email, responses: { '200': { description: Generic confirmation } } }
+  /api/auth/reset-password/{token}:
+    post: { summary: Reset password with token, responses: { '200': { description: Reset }, '400': { description: Invalid token or password } } }
+  /api/auth/me:
+    get: { summary: Get authenticated user profile (no secrets), security: [{ bearerAuth: [] }], responses: { '200': { description: Auth profile } } }
+  /api/users:
+    get: { summary: Search public user profiles (no email PII), responses: { '200': { description: Paginated public users } } }
+  /api/users/{userId}:
+    get: { summary: Get public user profile + follower counts + reviews, responses: { '200': { description: Public user profile }, '404': { description: Not found } } }
+  /api/users/profile:
+    put: { summary: Update current user profile (merges preferences), security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }
+  /api/users/dashboard/stats:
+    get: { summary: Dashboard counts and recent reviews, security: [{ bearerAuth: [] }], responses: { '200': { description: Stats } } }
+  /api/users/me:
+    delete: { summary: Anonymize and deactivate current account (GDPR), security: [{ bearerAuth: [] }], responses: { '200': { description: Deleted } } }
+  /api/users/me/export:
+    get: { summary: Export current user data (GDPR), security: [{ bearerAuth: [] }], responses: { '200': { description: Export JSON } } }
+  /api/users/me/blocked:
+    get: { summary: List blocked users, security: [{ bearerAuth: [] }], responses: { '200': { description: Blocked list } } }
+  /api/users/{userId}/follow:
+    post: { summary: Follow user, security: [{ bearerAuth: [] }], responses: { '201': { description: Followed }, '409': { description: Already following } } }
+    delete: { summary: Unfollow user, security: [{ bearerAuth: [] }], responses: { '200': { description: Unfollowed } } }
+  /api/users/{userId}/followers:
+    get: { summary: List followers, responses: { '200': { description: Paginated followers } } }
+  /api/users/{userId}/following:
+    get: { summary: List following, responses: { '200': { description: Paginated following } } }
+  /api/users/{userId}/block:
+    post: { summary: Block user, security: [{ bearerAuth: [] }], responses: { '200': { description: Blocked } } }
+    delete: { summary: Unblock user, security: [{ bearerAuth: [] }], responses: { '200': { description: Unblocked } } }
+  /api/users/{userId}/report:
+    post: { summary: Report user, security: [{ bearerAuth: [] }], responses: { '201': { description: Reported } } }
+  /api/users/{userId}/skills/{skillId}/endorse:
+    post: { summary: Endorse skill after completed exchange, security: [{ bearerAuth: [] }], responses: { '200': { description: Endorsed } } }
+  /api/skills:
+    post: { summary: Create skill (field-allowlisted), security: [{ bearerAuth: [] }], responses: { '201': { description: Created } } }
+  /api/skills/my-skills:
+    get: { summary: List current user's active skills, security: [{ bearerAuth: [] }], responses: { '200': { description: Skills } } }
+  /api/skills/autocomplete:
+    get: { summary: Skill title/tag autocomplete suggestions, responses: { '200': { description: Suggestions } } }
+  /api/skills/search:
+    get: { summary: Search skills (text index + filters; returns populated userId), responses: { '200': { description: Paginated skills } } }
+  /api/skills/category/{category}:
+    get: { summary: List skills by category, responses: { '200': { description: Paginated skills } } }
+  /api/skills/popular/trending:
+    get: { summary: List trending skills (capped pagination), responses: { '200': { description: Skills } } }
+  /api/skills/{skillId}:
+    get: { summary: Get skill by ID, responses: { '200': { description: Skill } } }
+    put: { summary: Replace writable skill fields, security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }
+    patch: { summary: Partially update writable skill fields, security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }
+    delete: { summary: Soft-delete skill and cancel pending requests, security: [{ bearerAuth: [] }], responses: { '200': { description: Deleted } } }
+  /api/requests:
+    post: { summary: Create skill exchange request, security: [{ bearerAuth: [] }], responses: { '201': { description: Created }, '409': { description: Duplicate pending request } } }
+  /api/requests/sent:
+    get: { summary: List sent requests, security: [{ bearerAuth: [] }], responses: { '200': { description: Paginated requests } } }
+  /api/requests/received:
+    get: { summary: List received requests, security: [{ bearerAuth: [] }], responses: { '200': { description: Paginated requests } } }
+  /api/requests/{requestId}:
+    get: { summary: Get exchange request (email hidden until accepted), security: [{ bearerAuth: [] }], responses: { '200': { description: Request } } }
+  /api/requests/{requestId}/accept:
+    put: { summary: Accept pending request atomically, security: [{ bearerAuth: [] }], responses: { '200': { description: Accepted }, '409': { description: Not pending } } }
+  /api/requests/{requestId}/reject:
+    put: { summary: Reject pending request atomically, security: [{ bearerAuth: [] }], responses: { '200': { description: Rejected } } }
+  /api/requests/{requestId}/complete:
+    put: { summary: Confirm exchange completion (both parties required), security: [{ bearerAuth: [] }], responses: { '200': { description: Confirmed or completed } } }
+  /api/requests/{requestId}/cancel:
+    put: { summary: Cancel request atomically and notify counterparty, security: [{ bearerAuth: [] }], responses: { '200': { description: Cancelled } } }
+  /api/messages/conversations:
+    get: { summary: List conversations via single aggregation pipeline, security: [{ bearerAuth: [] }], responses: { '200': { description: Conversations } } }
+  /api/messages/request/{requestId}:
+    get: { summary: Get paginated messages (read-only), security: [{ bearerAuth: [] }], responses: { '200': { description: Messages } } }
+  /api/messages:
+    post: { summary: Send message (persists notification + emits Socket.IO), security: [{ bearerAuth: [] }], responses: { '201': { description: Sent } } }
+  /api/messages/{messageId}:
+    put: { summary: Edit own message, security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }
+    delete: { summary: Delete own message, security: [{ bearerAuth: [] }], responses: { '200': { description: Deleted } } }
+  /api/messages/read/{requestId}:
+    put: { summary: Mark conversation messages read and emit receipt, security: [{ bearerAuth: [] }], responses: { '200': { description: Marked read } } }
+  /api/messages/unread/count:
+    get: { summary: Unread message count, security: [{ bearerAuth: [] }], responses: { '200': { description: Count } } }
+  /api/reviews:
+    post: { summary: Create review for completed exchange, security: [{ bearerAuth: [] }], responses: { '201': { description: Created }, '409': { description: Duplicate review } } }
+  /api/reviews/my-reviews:
+    get: { summary: Reviews written by current user, security: [{ bearerAuth: [] }], responses: { '200': { description: Reviews } } }
+  /api/reviews/user/{userId}:
+    get: { summary: Public reviews for a user, responses: { '200': { description: Reviews } } }
+  /api/reviews/skill/{skillId}:
+    get: { summary: Public reviews for a skill, responses: { '200': { description: Reviews } } }
+  /api/reviews/{reviewId}:
+    get: { summary: Get public review by ID, responses: { '200': { description: Review } } }
+    put: { summary: Update own review (recomputes ratings), security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }
+    delete: { summary: Delete own review (recomputes ratings), security: [{ bearerAuth: [] }], responses: { '200': { description: Deleted } } }
+  /api/reviews/{reviewId}/report:
+    post: { summary: Report public review, security: [{ bearerAuth: [] }], responses: { '200': { description: Reported } } }
+  /api/notifications:
+    get: { summary: List notifications, security: [{ bearerAuth: [] }], responses: { '200': { description: Notifications } } }
+  /api/notifications/unread/count:
+    get: { summary: Unread notifications count, security: [{ bearerAuth: [] }], responses: { '200': { description: Count } } }
+  /api/notifications/read/all:
+    put: { summary: Mark all read, security: [{ bearerAuth: [] }], responses: { '200': { description: Done } } }
+    delete: { summary: Delete all read notifications, security: [{ bearerAuth: [] }], responses: { '200': { description: Done } } }
+  /api/notifications/{notificationId}:
+    get: { summary: Get notification (read-only), security: [{ bearerAuth: [] }], responses: { '200': { description: Notification } } }
+    delete: { summary: Delete notification, security: [{ bearerAuth: [] }], responses: { '200': { description: Deleted } } }
+  /api/notifications/{notificationId}/read:
+    put: { summary: Mark notification read, security: [{ bearerAuth: [] }], responses: { '200': { description: Done } } }
+  /api/upload/avatar:
+    post: { summary: Upload user avatar (images only, 5MB, magic-byte checked), security: [{ bearerAuth: [] }], responses: { '200': { description: Uploaded } } }
+  /api/upload/images:
+    post: { summary: Upload up to 5 images (5MB each, orphan rollback), security: [{ bearerAuth: [] }], responses: { '200': { description: Uploaded } } }
+  /api/upload/chat-file:
+    post: { summary: Upload private chat attachment bound to requestId, security: [{ bearerAuth: [] }], responses: { '200': { description: Uploaded with expiring signed URL } } }
+  /api/upload/chat-file/{uploadId}/url:
+    get: { summary: Mint expiring signed download URL for chat attachment, security: [{ bearerAuth: [] }], responses: { '200': { description: Signed URL } } }
+  /api/upload/image/{publicId}:
+    delete: { summary: Delete owned Cloudinary asset, security: [{ bearerAuth: [] }], responses: { '200': { description: Deleted }, '403': { description: Not owner } } }
+  /api/calls/ice-servers:
+    get: { summary: Get STUN/TURN ICE servers config, security: [{ bearerAuth: [] }], responses: { '200': { description: ICE servers } } }
+  /api/calls/history:
+    get: { summary: Get user's call log history, security: [{ bearerAuth: [] }], responses: { '200': { description: Paginated call logs } } }
+  /api/admin/reports:
+    get: { summary: List user reports and reported reviews (moderator/admin), security: [{ bearerAuth: [] }], responses: { '200': { description: Reports } } }
+  /api/admin/reports/{reportId}:
+    patch: { summary: Resolve or dismiss report (moderator/admin), security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }
+  /api/admin/reviews/{reviewId}/resolve:
+    patch: { summary: Resolve reported review (moderator/admin), security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }
+  /api/admin/skills/{skillId}/verify:
+    patch: { summary: Verify or unverify skill (admin), security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }
+  /api/admin/users/{userId}/status:
+    patch: { summary: Suspend or reactivate user (admin), security: [{ bearerAuth: [] }], responses: { '200': { description: Updated } } }

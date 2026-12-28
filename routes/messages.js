@@ -179,7 +179,7 @@ router.get('/conversations', authenticate, async (req, res) => {
     ]);
 
     const conversations = rows.map((row) => {
-      const { lastMessage, unreadCount, lastActivityAt, ...request } = row;
+      const { lastMessage, unreadCount, lastActivityAt: _lastActivityAt, ...request } = row;
       const otherUser =
         String(request.senderId?._id || request.senderId) === userIdStr
           ? request.receiverId
